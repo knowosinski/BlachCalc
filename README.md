@@ -91,12 +91,28 @@ klientów** i **Podsumowanie oferty**. Bieżące zamówienie jest stale widoczne
 w lewym panelu (klient, numer zamówienia, pozycje, suma brutto).
 
 Przycisk **Feedback** jest dostępny z menu startowego i górnego paska aplikacji.
-Wpisz imię i nazwisko, opcjonalny e-mail oraz opis; zgłoszenie zapisze się
-w lokalnym arkuszu Excel, po czym otworzy się szkic wiadomości do autora.
+Wpisz imię i nazwisko, opcjonalny e-mail oraz opis i kliknij **Zapisz**; zgłoszenie zapisze się
+w lokalnym arkuszu Excel wraz z nazwą panelu, bez otwierania wiadomości.
+Przycisk **Wyślij bazę feedbacku** w menu głównym otwiera szkic wiadomości
+oraz folder z arkuszem. Dołącz ręcznie cały plik Excel i wyślij wiadomość
+w programie pocztowym.
+Przycisk **Otwórz tabelę feedbacku** w menu głównym otwiera arkusz (tworzy go,
+jeśli jeszcze nie istnieje). Dla wcześniejszych zgłoszeń panel to „Nieznany”.
+Przycisk **Menu główne** w aplikacji wraca do menu po potwierdzeniu utraty
+niezapisanej wyceny; szkic WZ jest zapisywany.
 Starsze zgłoszenia z SQLite są przy uruchomieniu przenoszone do tego pliku;
 tabela jest usuwana z bazy dopiero po udanym przeniesieniu.
 
 ### Nowa wycena
+
+**Wycena ręczna** w dolnym pasku otwiera osobny formularz gotowych danych.
+Wpisz pozycje, wybierając dla każdej masę w kg lub powierzchnię w m², oraz
+podaj osobno netto i VAT (%) dla każdej pozycji i dla całego zamówienia.
+Brutto jest obliczane automatycznie; koszty materiału i palenia nie są
+przeliczane. Sumy zamówienia są niezależne od sumy pozycji. Można zmienić
+podpisy kolumn i dodać założenia widoczne tylko w ofercie biurowej. Zapis
+umieszcza wycenę w historii; podgląd, eksport i ponowna edycja działają jak
+dla pozostałych wycen. Oferta klienta zawiera najważniejsze dane pozycji.
 
 1. Wybierz zleceniodawcę z listy (lub dodaj nowego w kartotece) i wpisz numer
    zamówienia.
@@ -112,14 +128,18 @@ tabela jest usuwana z bazy dopiero po udanym przeniesieniu.
 3. Opcjonalnie wpisz **wymiary** elementu oraz zaznacz **Otwory** i podaj ich
    średnice fi po przecinku (np. `10, 12`). Trafiają do drugiej kolumny oferty
    pod nazwą detalu i operacją.
-4. Wybierz sposób liczenia (wybór jest zapamiętywany przy kolejnych elementach):
-   - **Sztuka** — wpisujesz masę i czas jednej sztuki, koszt jest mnożony
-     przez ilość. Masa sztuki pojawia się w tabeli oferty.
-   - **Partia** — wpisujesz łączną masę i czas wszystkich sztuk; ilość to
+4. Wybierz materiał **Za kilogram** albo **Za m²**. Dla m² wpisz powierzchnię
+   detalu oraz cenę netto za m²; ta cena jest zapamiętywana w pozycji.
+   Następnie wybierz sposób liczenia (wybór jest zapamiętywany przy kolejnych elementach):
+   - **Sztuka** — wpisujesz masę lub powierzchnię i czas jednej sztuki, koszt jest mnożony
+     przez ilość. Ilość materiału sztuki pojawia się w tabeli oferty.
+   - **Partia** — wpisujesz łączną masę lub powierzchnię i czas wszystkich sztuk; ilość to
      liczba gotowych wyrobów i nie mnoży kosztu.
-   - **Pełna partia** — dodajesz dowolnie wiele elementów bez masy i czasu.
-     Masę oraz czas palenia całej partii wpisujesz raz, po **Zatwierdź
+   - **Pełna partia** — dodajesz dowolnie wiele elementów bez ilości materiału i czasu.
+     Ilość materiału oraz czas palenia całej partii wpisujesz po **Zatwierdź
      wycenę**, przed podglądem; są dzielone proporcjonalnie do ilości sztuk.
+     Jeśli pozycje mają różne jednostki, wpisujesz osobno ilość i czas dla
+     części rozliczanej w kg oraz części rozliczanej w m².
 5. **Enter** przechodzi do następnego pola; Enter w ostatnim polu dodaje
    pozycję. Pozycje można edytować (prawy przycisk) i usuwać (**Delete**).
    Podczas edycji można zapisać zmiany do wybranej pozycji albo dodać osobną
@@ -134,10 +154,14 @@ tabela jest usuwana z bazy dopiero po udanym przeniesieniu.
    **Ustawienia → Aplikacja → Sprawdź aktualizacje**. Baza danych, ustawienia
    i oferty pozostają bez zmian.
 
-Wzór: materiał = cena/kg × masa, palenie = czas × stawka/godz., netto = suma,
+Wzór: materiał = cena/kg × masa albo cena/m² × powierzchnia,
+palenie = czas × stawka/godz., netto = suma,
 VAT liczony od netto. Kwoty są zaokrąglane do groszy. Domyślna stawka materiału
 4,70 zł/kg uwzględnia już założoną marżę firmową; program nie dolicza do niej
 drugiego, osobnego narzutu.
+Zmiana stawek w ustawieniach nie zastępuje indywidualnie wpisanej ceny za m².
+Przycisk ⚑ w oknach aplikacji otwiera zgłoszenie problemu; po najechaniu
+pojawia się podpowiedź „Zgłoś problem”.
 
 ### Podgląd i eksport
 
@@ -186,7 +210,8 @@ Pliki eksportu są zapisywane w podfolderze z bieżącym dniem i miesiącem
 `OF_<numer-zamówienia>_<klient>` (z kolejnym numerem, gdy plik już istnieje).
 Przy każdym zapisie PDF oferty lub WZ program od razu zapisuje też kopię
 w formacie Excel (`.xlsx`) o tej samej nazwie, w folderze
-`Dokumenty\BLACHCALC\EXCEL\<dd.MM>\`.
+`Dokumenty\BLACHCALC\EXCEL\<dd.MM>\`. Jeśli plik Excel o tej nazwie już
+istnieje, nowa kopia otrzymuje kolejny numer zamiast nadpisywać poprzednią.
 Dostępna jest też wewnętrzna karta kalkulacji z rozbiciem kosztów.
 
 ### Historia i kartoteka
@@ -258,7 +283,8 @@ przywracanie warunków drugiej strony oferty.
 Motyw zmienisz ikoną księżyca/słońca w górnym pasku. Aktualizacja jest dostępna
 w zakładce **Aplikacja**; przełączenie motywu ma krótkie płynne wejście.
 Kopie automatyczne powstają przy starcie i przed usunięciem wyceny
-(przechowywanych jest 30).
+(przechowywanych jest 30). Aktywnego pliku bazy nie można wybrać jako
+pliku kopii ani źródła przywracania.
 
 ## Oferta PDF
 

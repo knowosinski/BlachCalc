@@ -503,6 +503,7 @@ class DashboardDocumentMixin:
         self.summary_estimate = estimate
         self.navigation_buttons["summary"].configure(state="normal")
         header = estimate["header"]
+        manual_estimate = bool(header.get("manual_data"))
         estimate_id = int(header["id"])
         if self.delivery_note_estimate_id != estimate_id:
             order_number = str(header.get("order_number", "")).strip()
@@ -527,13 +528,13 @@ class DashboardDocumentMixin:
                 f"{PACKAGING_OPTIONS[option]} — "
                 f"{format_currency(item['line_net'], header.get('currency', 'PLN'))} netto"
                 for item in estimate["items"]
-                if is_packaging_item(item)
+                if not manual_estimate and is_packaging_item(item)
                 and (option := packaging_option_from_item(item)) is not None
             ]
             if package_labels:
                 self.issued_packages_text.insert("1.0", "; ".join(package_labels))
             for item in estimate["items"]:
-                if not is_packaging_item(item):
+                if manual_estimate or not is_packaging_item(item):
                     self._add_delivery_note_row(self._delivery_note_item_from_quote(item))
             self.delivery_note_estimate_id = estimate_id
         self.delivery_note_initialized = True

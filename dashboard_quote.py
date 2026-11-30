@@ -24,6 +24,7 @@ from dashboard_shared import (
     WHITE,
 )
 from exports import export_estimate_csv, export_estimate_pdf, export_estimate_xlsx
+from manual_quote_ui import ManualQuoteDialog
 from quote_domain import (
     BENDING_COST_PER_BEND,
     BENDING_OPERATIONS,
@@ -85,6 +86,15 @@ class DashboardQuoteMixin:
 
     def _update_calculation_form(self) -> None:
         mode = self.calculation_mode_var.get()
+        area = self.item_vars["material_basis"].get() == "m2"
+        material_name = "Powierzchnia" if area else "Masa"
+        unit = "m²" if area else "kg"
+        self.weight_entry.configure(textvariable=self.item_vars["used_area_m2" if area else "used_weight_kg"])
+        self.material_price_entry.configure(
+            textvariable=self.item_vars["price_per_m2" if area else "price_per_kg"],
+            state="normal" if area else "readonly",
+        )
+        self._update_currency_labels()
         whole_order = mode == "whole_order"
         full_batch = mode == "full_batch"
         self._update_holes_field()
@@ -99,24 +109,24 @@ class DashboardQuoteMixin:
             time_entry.configure(state="disabled" if full_batch else "normal")
         if full_batch:
             self.quantity_label.configure(text="Ilość gotowych (szt.) *")
-            self.weight_label.configure(text="Masa partii (podasz na końcu)")
+            self.weight_label.configure(text=f"{material_name} partii (podasz na końcu)")
             self.time_label.configure(text="Czas palenia (podasz na końcu)")
             self.calculation_mode_description.set(
-                "Dodawaj dowolną liczbę elementów bez masy i czasu. Masę oraz czas palenia całej partii wpiszesz raz, po kliknięciu „Zatwierdź wycenę”."
+                "Dodawaj elementy bez ilości materiału i czasu. Podasz je na końcu; pozycje w kg i m² rozliczane są osobno."
             )
         elif whole_order:
             self.quantity_label.configure(text="Ilość gotowych (szt.) *")
-            self.weight_label.configure(text="Masa całej partii (kg) *")
+            self.weight_label.configure(text=f"{material_name} całej partii ({unit}) *")
             self.time_label.configure(text="Czas palenia partii *")
             self.calculation_mode_description.set(
-                "Wpisz masę i czas palenia partii tego elementu oraz liczbę gotowych sztuk. Ilość nie zmienia kosztu."
+                "Wpisz ilość materiału i czas palenia partii tego elementu oraz liczbę gotowych sztuk. Ilość nie zmienia kosztu."
             )
         else:
             self.quantity_label.configure(text="Ilość (szt.) *")
-            self.weight_label.configure(text="Masa 1 szt. (kg) *")
+            self.weight_label.configure(text=f"{material_name} 1 szt. ({unit}) *")
             self.time_label.configure(text="Czas palenia 1 szt. *")
             self.calculation_mode_description.set(
-                "Wpisz masę i czas jednej sztuki oraz ilość. Koszt jednostkowy zostanie przemnożony przez liczbę sztuk."
+                "Wpisz ilość materiału i czas jednej sztuki oraz ilość. Koszt jednostkowy zostanie przemnożony przez liczbę sztuk."
             )
         self.add_item_button.configure(text=button_text)
         if self.editing_draft_index is None:
@@ -160,7 +170,10 @@ class DashboardQuoteMixin:
             raise FieldValidationError("Ilość musi być dodatnią liczbą całkowitą.", "quantity") from error
         if quantity < 1 or quantity > 1_000_000:
             raise FieldValidationError("Ilość musi mieścić się w zakresie od 1 do 1 000 000 sztuk.", "quantity")
-        weight_label = "Masa partii" if calculation_mode == "whole_order" else "Masa jednej sztuki"
+        area = values["material_basis"] == "m2"
+        amount_field = "used_area_m2" if area else "used_weight_kg"
+        price_field = "price_per_m2" if area else "price_per_kg"
+        weight_label = ("Powierzchnia" if area else "Masa") + (" partii" if calculation_mode == "whole_order" else " jednej sztuki")
 
         def parse_field(field: str, label: str) -> Decimal:
             try:
@@ -168,8 +181,8 @@ class DashboardQuoteMixin:
             except ValueError as error:
                 raise FieldValidationError(str(error), field) from error
 
-        price = parse_field("price_per_kg", "Cena materiału za kg")
-        weight = Decimal("0") if full_batch else parse_field("used_weight_kg", weight_label)
+        price = parse_field(price_field, "Cena materiału za m²" if area else "Cena materiału za kg")
+        weight = Decimal("0") if full_batch else parse_field(amount_field, weight_label)
         rate = parse_field("burning_rate_per_hour", "Stawka palenia")
         vat = parse_field("vat_percent", "VAT")
         operation = self._operation_key()
@@ -186,8 +199,8 @@ class DashboardQuoteMixin:
             duration_seconds = 0 if full_batch else parse_duration(values["hours"], values["minutes"], values["seconds"])
         except ValueError as error:
             raise FieldValidationError(str(error), "hours") from error
-        if calculation_mode == "whole_order" and weight <= 0:
-            raise FieldValidationError("Masa partii musi być większa od zera.", "used_weight_kg")
+        if not full_batch and weight <= 0 and (area or calculation_mode == "whole_order"):
+            raise FieldValidationError(f"{weight_label} musi być większa od zera.", amount_field)
         try:
             quote = calculate_quote(price, weight, duration_seconds, rate, vat, allow_zero_weight=full_batch)
         except ValueError as error:
@@ -201,7 +214,7 @@ class DashboardQuoteMixin:
             self._bending_unit_price(),
         )
         if max(amounts["line_net"], amounts["line_vat"], amounts["line_gross"]) > Decimal("1000000000000"):
-            raise FieldValidationError("Wartość pozycji nie może przekraczać 1 000 000 000 000 jednostek waluty.", "price_per_kg")
+            raise FieldValidationError("Wartość pozycji nie może przekraczać 1 000 000 000 000 jednostek waluty.", price_field)
         return {
             "element_name": values["element_name"],
             "material": values["material"],
@@ -213,8 +226,11 @@ class DashboardQuoteMixin:
             "bending_count": bending_count,
             "bending_unit_price": str(self._bending_unit_price()),
             "quantity": quantity,
-            "price_per_kg": str(price),
-            "used_weight_kg": str(weight),
+            "material_basis": "m2" if area else "kg",
+            "price_per_kg": "0" if area else str(price),
+            "used_weight_kg": "0" if area else str(weight),
+            "price_per_m2": str(price) if area else "0",
+            "used_area_m2": str(weight) if area else "0",
             "duration_seconds": duration_seconds,
             "burning_rate_per_hour": str(rate),
             "vat_percent": str(vat),
@@ -348,6 +364,7 @@ class DashboardQuoteMixin:
             "material",
             "thickness_mm",
             "used_weight_kg",
+            "used_area_m2",
             "dimension_1",
             "dimension_2",
             "hole_diameters",
@@ -435,6 +452,7 @@ class DashboardQuoteMixin:
         item = self.draft_items[selected_index]
         self.editing_draft_index = selected_index
         self.calculation_mode_var.set(item.get("calculation_mode", "per_piece"))
+        self.item_vars["material_basis"].set(item.get("material_basis", "kg"))
         self.operation_var.set(OPERATIONS.get(item.get("operation", DEFAULT_OPERATION), OPERATIONS[DEFAULT_OPERATION]))
         self._update_calculation_form()
         self.item_vars["element_name"].set(item["element_name"])
@@ -449,8 +467,12 @@ class DashboardQuoteMixin:
         self._update_holes_field()
         self.item_vars["quantity"].set(str(item["quantity"]))
         self.item_vars["bending_count"].set(str(item.get("bending_count", 0)))
-        self.item_vars["price_per_kg"].set(item["price_per_kg"])
+        self.item_vars["price_per_kg"].set(
+            self.settings["price_per_kg"] if item.get("material_basis") == "m2" else item["price_per_kg"]
+        )
         self.item_vars["used_weight_kg"].set("" if item.get("calculation_mode") == "full_batch" else item["used_weight_kg"])
+        self.item_vars["price_per_m2"].set(item.get("price_per_m2", "") if item.get("material_basis") == "m2" else "")
+        self.item_vars["used_area_m2"].set("" if item.get("calculation_mode") == "full_batch" else item.get("used_area_m2", ""))
         self.item_vars["burning_rate_per_hour"].set(item["burning_rate_per_hour"])
         self.item_vars["vat_percent"].set(item["vat_percent"])
         hours, remainder = divmod(int(item["duration_seconds"]), 3600)
@@ -556,10 +578,10 @@ class DashboardQuoteMixin:
             ("Metoda kalkulacji", CALCULATION_MODE_LABELS.get(item.get("calculation_mode", "per_piece"), "Sztuka")),
             ("Ilość", f"{item['quantity']} szt."),
             (
-                "Masa partii" if whole_order else "Masa jednej sztuki",
-                f"{item['used_weight_kg']} kg",
+                ("Powierzchnia" if item.get("material_basis") == "m2" else "Masa") + (" partii" if whole_order else " jednej sztuki"),
+                f"{item['used_area_m2']} m²" if item.get("material_basis") == "m2" else f"{item['used_weight_kg']} kg",
             ),
-            ("Cena materiału", f"{self._format_money(item['price_per_kg'])}/kg"),
+            ("Cena materiału", f"{self._format_money(item['price_per_m2'])}/m²" if item.get("material_basis") == "m2" else f"{self._format_money(item['price_per_kg'])}/kg"),
             (
                 "Czas palenia partii" if whole_order else "Czas palenia jednej sztuki",
                 f"{hours:02}:{minutes:02}:{seconds:02}",
@@ -614,16 +636,24 @@ class DashboardQuoteMixin:
         ]
         if not indexes:
             return True
-        selected = [self.draft_items[index] for index in indexes]
-        known = [item for item in selected if not is_pending_full_batch(item)]
-        initial_weight = sum((Decimal(str(item["used_weight_kg"])) for item in known), Decimal("0"))
-        initial_seconds = sum(int(item["duration_seconds"]) for item in known)
-        result = self._ask_full_batch_totals(selected, initial_weight, initial_seconds)
-        if result is None:
-            return False
-        shares = split_full_batch(selected, *result)
-        for index, item, (weight, seconds) in zip(indexes, selected, shares):
-            self.draft_items[index] = apply_item_batch_share(item, weight, seconds)
+        replacements = {}
+        for basis in ("kg", "m2"):
+            group = [index for index in indexes if self.draft_items[index].get("material_basis", "kg") == basis]
+            if not group:
+                continue
+            selected = [self.draft_items[index] for index in group]
+            known = [item for item in selected if not is_pending_full_batch(item)]
+            amount_key = "used_area_m2" if basis == "m2" else "used_weight_kg"
+            initial_weight = sum((Decimal(str(item[amount_key])) for item in known), Decimal("0"))
+            initial_seconds = sum(int(item["duration_seconds"]) for item in known)
+            result = self._ask_full_batch_totals(selected, initial_weight, initial_seconds)
+            if result is None:
+                return False
+            shares = split_full_batch(selected, *result)
+            for index, item, (weight, seconds) in zip(group, selected, shares):
+                replacements[index] = apply_item_batch_share(item, weight, seconds)
+        for index, item in replacements.items():
+            self.draft_items[index] = item
         self._refresh_draft()
         return True
 
@@ -633,8 +663,11 @@ class DashboardQuoteMixin:
         initial_weight: Decimal,
         initial_seconds: int,
     ) -> tuple[Decimal, int] | None:
+        area = selected_items[0].get("material_basis") == "m2"
+        material_name = "Powierzchnia" if area else "Masa"
+        unit = "m²" if area else "kg"
         dialog = tk.Toplevel(self)
-        dialog.title("Pełna partia — masa i czas")
+        dialog.title(f"Pełna partia — {material_name.lower()} i czas")
         dialog.configure(bg=WHITE)
         dialog.transient(self)
         dialog.resizable(False, False)
@@ -649,7 +682,7 @@ class DashboardQuoteMixin:
         ).pack(anchor="w")
         tk.Label(
             body,
-            text="Podaj łączną masę i czas palenia całej partii.\nKoszt zostanie rozdzielony na pozycje proporcjonalnie do ilości sztuk.",
+            text=f"Podaj łączną ilość materiału ({unit}) i czas palenia dla tej grupy.\nKoszt zostanie rozdzielony na pozycje proporcjonalnie do ilości sztuk.",
             bg=WHITE,
             fg=MUTED,
             justify="left",
@@ -658,14 +691,18 @@ class DashboardQuoteMixin:
         hours, remainder = divmod(initial_seconds, 3600)
         minutes, seconds = divmod(remainder, 60)
         time_vars = [tk.StringVar(value=str(value)) for value in (hours, minutes, seconds)]
-        tk.Label(body, text="Masa całej partii (kg) *", bg=WHITE, fg=MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        tk.Label(body, text=f"{material_name} całej partii ({unit}) *", bg=WHITE, fg=MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
         weight_entry = ttk.Entry(body, textvariable=weight_var, width=18)
         weight_entry.pack(anchor="w", pady=(2, 10))
         tk.Label(body, text="Czas palenia partii (godz. : min. : sek.) *", bg=WHITE, fg=MUTED, font=("Segoe UI", 8, "bold")).pack(anchor="w")
         time_row = tk.Frame(body, bg=WHITE)
         time_row.pack(anchor="w", pady=(2, 4))
+        time_entries = []
         for position, (variable, width) in enumerate(zip(time_vars, (4, 3, 3))):
-            ttk.Entry(time_row, textvariable=variable, width=width, justify="center").pack(side="left")
+            entry = ttk.Entry(time_row, textvariable=variable, width=width, justify="center")
+            entry.pack(side="left")
+            entry.bind("<FocusIn>", self._select_zero_duration_on_focus, add="+")
+            time_entries.append(entry)
             if position < 2:
                 tk.Label(time_row, text=":", bg=WHITE, fg=MUTED).pack(side="left", padx=4)
         error_var = tk.StringVar()
@@ -674,15 +711,15 @@ class DashboardQuoteMixin:
 
         def confirm(_event: tk.Event | None = None) -> None:
             try:
-                weight = parse_decimal(weight_var.get(), "Masa pełnej partii")
+                weight = parse_decimal(weight_var.get(), f"{material_name} pełnej partii")
                 if weight <= 0:
-                    raise ValueError("Masa pełnej partii musi być większa od zera.")
+                    raise ValueError(f"{material_name} pełnej partii musi być większa od zera.")
                 total_seconds = parse_duration(*(variable.get() for variable in time_vars))
                 if total_seconds <= 0:
                     raise ValueError("Czas palenia pełnej partii musi być większy od zera.")
                 shares = split_full_batch(selected_items, weight, total_seconds)
                 if any(share_weight <= 0 for share_weight, _seconds in shares):
-                    raise ValueError("Masa jest zbyt mała, aby rozdzielić ją na wszystkie pozycje partii.")
+                    raise ValueError(f"{material_name} jest zbyt mała, aby rozdzielić ją na wszystkie pozycje partii.")
             except ValueError as error:
                 error_var.set(str(error))
                 return
@@ -693,6 +730,8 @@ class DashboardQuoteMixin:
         actions.pack(fill="x", pady=(12, 0))
         ttk.Button(actions, text="Zatwierdź", style="Primary.TButton", command=confirm).pack(side="right")
         ttk.Button(actions, text="Anuluj", command=dialog.destroy).pack(side="right", padx=(0, 8))
+        for current, following in zip([weight_entry, *time_entries], time_entries):
+            current.bind("<Return>", lambda _event, target=following: target.focus_set() or "break")
         dialog.bind("<Return>", confirm)
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
         dialog.update_idletasks()
@@ -847,6 +886,9 @@ class DashboardQuoteMixin:
     def _refresh_summary_estimate_from_settings(self) -> None:
         if self.summary_estimate is None:
             return
+        if self.summary_estimate["header"].get("manual_data"):
+            self._schedule_estimate_preview()
+            return
         try:
             self.summary_estimate = recalculate_estimate_for_settings(
                 self.summary_estimate,
@@ -866,6 +908,9 @@ class DashboardQuoteMixin:
         self._schedule_estimate_preview()
 
     def _return_to_estimate_edit(self) -> None:
+        if self.summary_estimate and self.summary_estimate["header"].get("manual_data"):
+            ManualQuoteDialog(self, self.summary_estimate)
+            return
         self._show_page("quote")
 
     def preview_selected_estimate(self) -> None:
@@ -887,6 +932,8 @@ class DashboardQuoteMixin:
             self.customer_var.set("")
             self.order_number_var.set("")
             self.notes_var.set("")
+            self.item_vars["material_basis"].set("kg")
+            self.item_vars["price_per_m2"].set("")
             self._update_calculation_form()
             self._refresh_draft()
             self._reset_item_editor()
@@ -968,6 +1015,9 @@ class DashboardQuoteMixin:
         self.history_detail.set(summary)
 
     def _load_estimate_into_form(self, estimate: dict[str, Any], copy: bool) -> None:
+        if estimate["header"].get("manual_data"):
+            ManualQuoteDialog(self, estimate, copy=copy)
+            return
         header = estimate["header"]
         self._begin_quote_change()
         try:
@@ -1013,11 +1063,17 @@ class DashboardQuoteMixin:
         if estimate is not None:
             self._load_estimate_into_form(estimate, copy=True)
 
-    def _backup_before_destructive_change(self, reason: str) -> None:
+    def _backup_before_destructive_change(self, reason: str) -> bool:
         try:
             self.storage.create_backup(reason)
-        except (OSError, sqlite3.Error):
-            pass
+        except (OSError, sqlite3.Error, ValueError) as error:
+            messagebox.showerror(
+                "Kopia bezpieczeństwa",
+                f"Nie udało się utworzyć kopii bezpieczeństwa. Usuwanie anulowano.\n\n{error}",
+                parent=self,
+            )
+            return False
+        return True
 
     def delete_selected_estimate(self) -> None:
         selected = self.history_tree.selection()
@@ -1026,7 +1082,8 @@ class DashboardQuoteMixin:
             return
         if not messagebox.askyesno("Usuń wycenę", "Usunąć wycenę wraz z jej pozycjami? Tej operacji nie można cofnąć.", parent=self):
             return
-        self._backup_before_destructive_change("usuniecie-wyceny")
+        if not self._backup_before_destructive_change("usuniecie-wyceny"):
+            return
         try:
             deleted_estimate_id = int(selected[0])
             self.storage.delete_estimate(self.user_id, deleted_estimate_id)
@@ -1216,17 +1273,38 @@ class DashboardQuoteMixin:
         )
 
     def _save_excel_copy(self, write: Any, pdf_filename: str, parent: tk.Misc) -> str:
-        excel_path = excel_copy_path(
+        original_path = excel_copy_path(
             Path(self.settings.get("excel_export_directory", EXCEL_EXPORT_DIRECTORY)),
             pdf_filename,
         )
+        excel_path = original_path
+        reserved = False
         try:
             excel_path.parent.mkdir(parents=True, exist_ok=True)
+            index = 2
+            while True:
+                try:
+                    with excel_path.open("xb"):
+                        pass
+                    reserved = True
+                    break
+                except FileExistsError:
+                    excel_path = original_path.with_name(f"{original_path.stem} ({index}){original_path.suffix}")
+                    index += 1
             write(excel_path)
         except (OSError, ValueError, ImportError) as error:
+            cleanup_error = ""
+            if reserved:
+                try:
+                    if excel_path.stat().st_size == 0:
+                        excel_path.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as cleanup:
+                    cleanup_error = f"\nNie udało się usunąć pustego pliku:\n{cleanup}"
             messagebox.showwarning(
                 "Zapis Excel",
-                f"PDF został zapisany, ale nie udało się zapisać kopii Excel:\n{excel_path}\n\n{error}",
+                f"PDF został zapisany, ale nie udało się zapisać kopii Excel:\n{excel_path}\n\n{error}{cleanup_error}",
                 parent=parent,
             )
             return ""

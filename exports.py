@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Iterator
 
 from offer_page import CONTACT_FIELDS, SETTING_KEY as OFFER_PAGE_SETTING, parse_offer_page
+from manual_quote import MANUAL_COLUMNS, manual_amounts, manual_quote_data, manual_row_values
 from quote_domain import (
     CALCULATION_MODE_LABELS,
     DEFAULT_OPERATION,
@@ -102,11 +103,19 @@ def _safe_spreadsheet_value(value: Any) -> Any:
     return value
 
 
+def _should_hide_sensitive_for_manual_quote(manual: dict[str, Any] | None) -> bool:
+    """Sprawdź czy ukrywać wrażliwe informacje dla klienta."""
+    return manual is not None and manual.get("version") == "client"
+
+
 def _estimate_export_table(
     estimate: dict[str, Any],
     settings: dict[str, str] | None = None,
 ) -> tuple[list[str], list[list[Any]]]:
     header = estimate["header"]
+    manual = manual_quote_data(estimate)
+    if manual is not None:
+        return _manual_export_table(estimate, manual, "office")
     company = settings or {}
     currency = header.get("currency", company.get("default_currency", "PLN"))
     currency_label = "zł" if currency == "PLN" else currency
@@ -151,6 +160,9 @@ def _estimate_export_table(
         f"VAT razem ({currency_label})",
         f"Wartość brutto ({currency_label})",
     ]
+    has_area = any(item.get("material_basis") == "m2" for item in estimate["items"])
+    if has_area:
+        fields.extend(("Jednostka materiału", f"Cena materiału ({currency_label}/m²)", "Powierzchnia (m²/szt. lub razem)"))
     created_at = datetime.fromisoformat(header["created_at"]).astimezone().strftime("%Y-%m-%d %H:%M")
     rows: list[list[Any]] = []
     for item in estimate["items"]:
@@ -190,8 +202,8 @@ def _estimate_export_table(
             item.get("hole_diameters", ""),
             CALCULATION_MODE_LABELS.get(item.get("calculation_mode", "per_piece"), "Sztuka"),
             quantity,
-            item["price_per_kg"],
-            item["used_weight_kg"],
+            "" if item.get("material_basis") == "m2" else item["price_per_kg"],
+            "" if item.get("material_basis") == "m2" else item["used_weight_kg"],
             item["duration_seconds"],
             item["burning_rate_per_hour"],
             item["vat_percent"],
@@ -202,6 +214,45 @@ def _estimate_export_table(
             item["line_vat"],
             item["line_gross"],
         ])
+        if has_area:
+            area = item.get("material_basis") == "m2"
+            rows[-1].extend(("m²" if area else "kg", item["price_per_m2"] if area else "", item["used_area_m2"] if area else ""))
+    return fields, rows
+
+
+def _manual_export_keys(document_kind: str) -> tuple[str, ...]:
+    return (
+        ("element_name", "material", "thickness", "quantity", "measure", "net", "vat", "gross")
+        if document_kind == "offer" else tuple(MANUAL_COLUMNS)
+    )
+
+
+def _manual_export_table(
+    estimate: dict[str, Any], manual: dict[str, Any], document_kind: str,
+) -> tuple[list[str], list[list[Any]]]:
+    header = estimate["header"]
+    keys = _manual_export_keys(document_kind)
+    fields = [
+        "Numer wyceny", "Zleceniodawca", "Numer zamówienia", "Waluta",
+        *[manual["labels"][key] for key in keys],
+        "Razem netto", "Razem VAT (%)", "Razem VAT", "Razem brutto",
+    ]
+    if document_kind != "offer" and not _should_hide_sensitive_for_manual_quote(manual):
+        fields.append("Założenia")
+    rows = []
+    for row in manual["rows"]:
+        values = manual_row_values(row, header.get("currency", "PLN"))
+        net, _, gross = manual_amounts(row["net"], row["vat"])
+        values.update(net=str(net), vat=row["vat"], gross=str(gross))
+        result = [
+            header["quote_number"], header["customer_name"], header["order_number"],
+            header.get("currency", "PLN"),
+            *[values.get(key, "") for key in keys],
+            header["net_total"], manual["vat"], header["vat_amount"], header["gross_total"],
+        ]
+        if document_kind != "offer" and not _should_hide_sensitive_for_manual_quote(manual):
+            result.append(manual.get("assumptions", ""))
+        rows.append(result)
     return fields, rows
 
 
@@ -236,7 +287,7 @@ def export_estimate_csv(
     with _atomic_destination(destination) as temporary_path:
         with temporary_path.open("w", encoding="utf-8-sig", newline="") as csv_file:
             writer = csv.writer(csv_file, delimiter=";")
-            writer.writerow(fields)
+            writer.writerow(_safe_spreadsheet_value(field) for field in fields)
             for row in rows:
                 writer.writerow(_safe_spreadsheet_value(value) for value in row)
 
@@ -276,7 +327,7 @@ def _write_xlsx(
     sheet.title = sheet_title
     for lead in leading_rows or []:
         sheet.append([_excel_cell_value(value, False) for value in lead])
-    sheet.append(header_row)
+    sheet.append([_safe_spreadsheet_value(value) for value in header_row])
     header_index = sheet.max_row
     for cell in sheet[header_index]:
         cell.font = Font(bold=True, color="FFFFFF")
@@ -303,6 +354,15 @@ def export_estimate_xlsx(
 ) -> None:
     if document_kind not in {"offer", "office", "both", "internal"}:
         raise ValueError("Nieznany rodzaj dokumentu Excel.")
+    manual = manual_quote_data(estimate)
+    if manual is not None:
+        fields, rows = _manual_export_table(estimate, manual, document_kind)
+        keys = _manual_export_keys(document_kind)
+        numeric_keys = {"quantity", "sheet_amount", "sheet_price", "hourly_price", "burn_cost", "net", "vat", "gross"}
+        numeric_columns = {4 + index for index, key in enumerate(keys) if key in numeric_keys}
+        numeric_columns.update(range(4 + len(keys), 8 + len(keys)))
+        _write_xlsx(destination, "Wycena", fields, rows, numeric_columns, widths=[20] * len(fields))
+        return
     packaging_names = _packaging_names(
         estimate["items"], estimate["header"].get("currency", "PLN")
     )
@@ -315,14 +375,14 @@ def export_estimate_xlsx(
         if offer_copy else estimate
     )
     fields, rows = _estimate_export_table(export_estimate, settings)
-    numeric_columns = {15, 16, 19, 23, 24, 25, 26, 27, 28, *range(29, 39)}
+    numeric_columns = {15, 16, 19, 23, 24, 25, 26, 27, 28, *range(29, 39), 40, 41}
     _write_xlsx(
         destination,
         "Wycena",
         fields,
         rows,
         numeric_columns,
-        widths=[16, 17, 24, 14, 28, 16, 24, 20, 26, 14, 28, 18, 28, 26, 18, 10, 14, 12, 16, 12, 16, 16, 16, 12, 14, 14, 16, 14, 10, *([16] * 10)],
+        widths=[16, 17, 24, 14, 28, 16, 24, 20, 26, 14, 28, 18, 28, 26, 18, 10, 14, 12, 16, 12, 16, 16, 16, 12, 14, 14, 16, 14, 10, *([16] * 10), 16, 16, 18][:len(fields)],
         leading_rows=(
             [["Sposób pakowania", "; ".join(packaging_names)]]
             if offer_copy and packaging_names else None
@@ -405,6 +465,7 @@ def _render_estimate_pdf(
 
     header = estimate["header"]
     items = estimate["items"]
+    manual = manual_quote_data(estimate)
     currency = header.get("currency", settings.get("default_currency", "PLN"))
     currency_label = "zł" if currency == "PLN" else currency
 
@@ -603,6 +664,8 @@ def _render_estimate_pdf(
     for item in items:
         vat_key = f"{Decimal(item['vat_percent']):g}%"
         vat_lines[vat_key] = vat_lines.get(vat_key, Decimal("0")) + Decimal(item["line_vat"])
+    if manual is not None:
+        vat_lines = {f"{Decimal(manual['vat'].replace(',', '.')):g}%": Decimal(header["vat_amount"])}
 
     photo_width = photo_width_mm(settings) * mm
 
@@ -624,12 +687,47 @@ def _render_estimate_pdf(
                 f"Nie można odczytać zdjęcia pozycji „{item['element_name']}”: {error}"
             ) from error
 
-    if document_kind == "office":
+    office_detail_style = ParagraphStyle(
+        "BlachCalcOfficeDetail", parent=cell_style,
+        fontSize=office_font_size(5.2), leading=office_font_size(5.8),
+    )
+    if manual is not None:
+        keys = (
+            ("element_name", "material", "thickness", "quantity", "measure", "net", "gross")
+            if document_kind == "offer" else tuple(MANUAL_COLUMNS)
+        )
+        manual_style = ParagraphStyle(
+            "BlachCalcManualCell", parent=cell_style,
+            fontSize=office_font_size(5.2) if document_kind != "offer" else 8,
+            leading=office_font_size(6.5) if document_kind != "offer" else 10,
+            alignment=TA_CENTER,
+        )
+        manual_header_style = ParagraphStyle(
+            "BlachCalcManualHeader", parent=manual_style, fontName=font_bold,
+            textColor=colors.white,
+        )
+        rows = [[Paragraph(escape(manual["labels"][key]), manual_header_style) for key in keys]]
+        for row in manual["rows"]:
+            values = manual_row_values(row, currency)
+            rows.append([
+                Paragraph(escape(values.get(key, "")).replace("\n", "<br/>"), manual_style)
+                for key in keys
+            ])
+        weights = [
+            1.5 if key in {"element_name", "average_size", "average_hole"} else 1
+            for key in keys
+        ]
+        widths = [content_width * weight / sum(weights) for weight in weights]
+        if _should_hide_sensitive_for_manual_quote(manual):
+            heading = "Oferta ręczna" if document_kind == "offer" else "Wycena — dane do realizacji"
+        else:
+            heading = "Oferta ręczna" if document_kind == "offer" else "Ręczna wycena — dane dla biura"
+    elif document_kind == "office":
         headers = (
             "Lp.",
             "Element / specyfikacja",
             "Ilość / tryb",
-            "Masa / zakres",
+            "Materiał / zakres" if any(item.get("material_basis") == "m2" for item in display_items) else "Masa / zakres",
             "Cena materiału",
             "Czas palenia",
             "Stawka palenia",
@@ -645,15 +743,15 @@ def _render_estimate_pdf(
             alignment=TA_CENTER,
         )
         rows = [[Paragraph(f"<b>{escape(value)}</b>", office_header_style) for value in headers]]
-        office_detail_style = ParagraphStyle(
-            "BlachCalcOfficeDetail", parent=cell_style,
-            fontSize=office_font_size(5.2), leading=office_font_size(5.8),
-        )
         office_center_style = ParagraphStyle(
             "BlachCalcOfficeCenter", parent=office_detail_style, alignment=TA_CENTER,
         )
         for index, item in enumerate(display_items, start=1):
             batch = is_batch_mode(item.get("calculation_mode", "per_piece"))
+            area = item.get("material_basis") == "m2"
+            unit = "m²" if area else "kg"
+            amount = format(Decimal(str(item["used_area_m2"])).normalize(), "f") if area else f"{Decimal(item['used_weight_kg']):.3f}"
+            material_price = item["price_per_m2"] if area else item["price_per_kg"]
             quantity = int(item["quantity"])
             factor = 1 if batch else quantity
             description_parts = [escape(str(item["element_name"]))]
@@ -692,11 +790,10 @@ def _render_estimate_pdf(
                     office_center_style,
                 ),
                 Paragraph(
-                    f"{Decimal(item['used_weight_kg']):.3f}".replace(".", ",")
-                    + (" kg/partię" if batch else " kg/szt."),
+                    amount.replace(".", ",") + f" {unit}/" + ("partię" if batch else "szt."),
                     office_center_style,
                 ),
-                Paragraph(f"{display_money(item['price_per_kg'])}/kg", office_center_style),
+                Paragraph(f"{display_money(material_price)}/{unit}", office_center_style),
                 Paragraph(
                     _duration_label(int(item["duration_seconds"]))
                     + (" / part." if batch else " / szt."),
@@ -730,10 +827,11 @@ def _render_estimate_pdf(
             widths = [9 * mm, 40 * mm, photo_width + 4 * mm, 14 * mm, 24 * mm, 26 * mm]
             heading = "Cena całego zamówienia"
         else:
-            headers = ("Lp.", "Element / zakres", "Zdjęcie", "Ilość", "Masa szt.", "Netto", "Brutto")
+            headers = ("Lp.", "Element / zakres", "Zdjęcie", "Ilość", "Materiał" if any(item.get("material_basis") == "m2" for item in display_items) else "Masa szt.", "Netto", "Brutto")
             rows = [offer_header_row(headers)]
             for index, item in enumerate(display_items, start=1):
                 whole_order = is_batch_mode(item.get("calculation_mode", "per_piece"))
+                area = item.get("material_basis") == "m2"
                 description = escape(str(item["element_name"]))
                 geometry = ", ".join(item_geometry_parts(item))
                 if geometry:
@@ -754,17 +852,19 @@ def _render_estimate_pdf(
                     Paragraph(description, cell_style),
                     preview_image(item),
                     str(item["quantity"]),
-                    "—" if whole_order else f"{Decimal(item['used_weight_kg']):.3f}".replace(".", ",") + " kg",
+                    (format(Decimal(str(item["used_area_m2"])).normalize(), "f").replace(".", ",") + (" m²/part." if whole_order else " m²")) if area else ("—" if whole_order else f"{Decimal(item['used_weight_kg']):.3f}".replace(".", ",") + " kg"),
                     Paragraph(display_money(item["line_net"]), cell_right_style),
                     Paragraph(f"<b>{display_money(item['line_gross'])}</b>", cell_right_style),
                 ])
             widths = [9 * mm, 40 * mm, photo_width + 4 * mm, 14 * mm, 19 * mm, 23 * mm, 25 * mm]
             heading = "Zestawienie pozycji oferty"
     else:
-        headers = ("Element / materiał", "Ilość / zakres", f"Cena {currency_label}/kg", "Masa kg/szt. lub razem", "Czas/szt. lub razem", f"Stawka/{currency_label}/godz.", "Materiał razem", "Palenie razem", f"Netto ({currency_label})", f"Brutto ({currency_label})")
+        has_area = any(item.get("material_basis") == "m2" for item in items)
+        headers = ("Element / materiał", "Ilość / zakres", f"Cena {currency_label}/jedn." if has_area else f"Cena {currency_label}/kg", "Materiał/szt. lub razem" if has_area else "Masa kg/szt. lub razem", "Czas/szt. lub razem", f"Stawka/{currency_label}/godz.", "Materiał razem", "Palenie razem", f"Netto ({currency_label})", f"Brutto ({currency_label})")
         rows = [[Paragraph(f"<b>{escape(value)}</b>", header_cell_style) for value in headers]]
         for item in items:
             whole_order = is_batch_mode(item.get("calculation_mode", "per_piece"))
+            area = item.get("material_basis") == "m2"
             quantity = int(item["quantity"])
             factor = 1 if whole_order else quantity
             description = escape(str(item["element_name"]))
@@ -782,8 +882,8 @@ def _render_estimate_pdf(
             rows.append([
                 Paragraph(description, cell_style),
                 str(item["quantity"]),
-                f"{Decimal(item['price_per_kg']):.2f}",
-                f"{Decimal(item['used_weight_kg']):.3f}",
+                (f"{Decimal(item['price_per_m2']):.2f}/m²" if area else f"{Decimal(item['price_per_kg']):.2f}" + ("/kg" if has_area else "")),
+                (format(Decimal(str(item["used_area_m2"])).normalize(), "f") + " m²" if area else f"{Decimal(item['used_weight_kg']):.3f}" + (" kg" if has_area else "")),
                 _duration_label(int(item["duration_seconds"])),
                 f"{Decimal(item['burning_rate_per_hour']):.2f}",
                 display_money(Decimal(item["material_cost"]) * factor),
@@ -803,12 +903,15 @@ def _render_estimate_pdf(
         heading,
         office_heading_style if document_kind == "office" else heading_style,
     ))
-    if document_kind == "offer":
+    if document_kind == "offer" and manual is None:
         if not any(item.get("preview_image") for item in items):
             rows = [row[:2] + row[3:] for row in rows]
             widths = widths[:2] + widths[3:]
         widths[1] = content_width - (sum(widths) - widths[1])
-    table = Table(rows, colWidths=widths, repeatRows=1, hAlign="LEFT")
+    table = Table(
+        rows, colWidths=widths, repeatRows=1, hAlign="LEFT",
+        splitInRow=1 if manual is not None else 0,
+    )
     table_style_commands = [
         ("BACKGROUND", (0, 0), (-1, 0), navy),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
@@ -881,7 +984,13 @@ def _render_estimate_pdf(
         Spacer(1, (2.5 if document_kind == "office" else 5) * mm),
         totals_table,
     ]))
-    packaging_items = [item for item in items if is_packaging_item(item)]
+    if manual is not None and document_kind != "offer" and manual.get("assumptions", "").strip() and not _should_hide_sensitive_for_manual_quote(manual):
+        story.extend((
+            Spacer(1, 4 * mm),
+            Paragraph("Dodatkowe założenia", office_heading_style),
+            Paragraph(escape(manual["assumptions"]).replace("\n", "<br/>"), body_style),
+        ))
+    packaging_items = [] if manual is not None else [item for item in items if is_packaging_item(item)]
     if is_offer_document and packaging_items:
         compact = document_kind == "office"
         text_style = ParagraphStyle(

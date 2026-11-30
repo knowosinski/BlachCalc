@@ -18,6 +18,9 @@ _shared: dict[str, Any] = {}
 
 def _ensure_app() -> dict[str, Any]:
     if _shared:
+        _shared["view"] = next(
+            child for child in _shared["app"].winfo_children() if isinstance(child, DashboardView)
+        )
         return _shared
     temporary_directory = tempfile.TemporaryDirectory()
     storage = Storage(Path(temporary_directory.name) / "ui.sqlite3")

@@ -5,7 +5,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 
 from feedback_store import FeedbackWorkbook, FeedbackWorkbookError, migrate_legacy_feedback
 from storage import Storage
@@ -50,6 +50,61 @@ class FeedbackWorkbookTests(unittest.TestCase):
         self.assertEqual((first_id, second_id), (1, 2))
         self.assertEqual(sheet.max_row, 3)
         self.assertEqual(sheet["E3"].value, "Drugie zgłoszenie")
+
+    def test_existing_workbook_keeps_legacy_ids_and_adds_panel(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "FEEDBACK.xlsx"
+            original = Workbook()
+            sheet = original.active
+            sheet.title = "Feedback"
+            sheet.append(["ID", "Autor", "E-mail", "Kategoria", "Opis", "Data i godzina", "ID migracji SQLite"])
+            sheet.append([1, "Jan", "", "Błąd", "Starszy wpis", "2026-01-01", 42])
+            original.save(path)
+            original.close()
+
+            workbook = FeedbackWorkbook(path)
+            workbook.ensure_exists()
+            updated = load_workbook(path)
+            self.assertEqual(updated["Feedback"]["H2"].value, "Nieznany")
+            updated.close()
+            workbook.append("Anna", "", "Błąd", "Nowy wpis", panel="Ustawienia")
+            updated = load_workbook(path)
+            sheet = updated["Feedback"]
+            self.assertEqual(sheet["G2"].value, 42)
+            self.assertEqual(sheet["H1"].value, "Panel")
+            self.assertEqual(sheet["H2"].value, "Nieznany")
+            self.assertEqual(sheet["H3"].value, "Ustawienia")
+            self.assertTrue(sheet.column_dimensions["G"].hidden)
+            self.assertEqual(sheet.auto_filter.ref, "A1:H3")
+            updated.close()
+
+    def test_ensure_exists_creates_empty_workbook_without_replacing_existing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "FEEDBACK.xlsx"
+            workbook = FeedbackWorkbook(path)
+            workbook.ensure_exists()
+            workbook.append("Jan", "", "Błąd", "Wpis", panel="Menu główne")
+            before = path.read_bytes()
+            workbook.ensure_exists()
+            self.assertEqual(path.read_bytes(), before)
+            saved = load_workbook(path)
+            self.assertEqual(saved["Feedback"]["H2"].value, "Menu główne")
+            saved.close()
+
+    def test_existing_unlabelled_panel_column_is_not_overwritten(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "FEEDBACK.xlsx"
+            workbook = FeedbackWorkbook(path)
+            workbook.append("Jan", "", "Błąd", "Wpis")
+            original = load_workbook(path)
+            original["Feedback"]["H1"] = None
+            original["Feedback"]["H2"] = "Dane użytkownika"
+            original.save(path)
+            original.close()
+            before = path.read_bytes()
+            with self.assertRaises(FeedbackWorkbookError):
+                workbook.ensure_exists()
+            self.assertEqual(path.read_bytes(), before)
 
     def test_legacy_sqlite_feedback_is_moved_then_removed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

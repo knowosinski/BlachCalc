@@ -14,7 +14,7 @@ datas += [
     for test_file in project_root.glob('test_*.py')
 ]
 binaries = []
-hiddenimports = ['run_tests', 'ui_harness']
+hiddenimports = ['run_tests', 'ui_harness', 'refresh']
 tmp_ret = collect_all('pymupdf')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 

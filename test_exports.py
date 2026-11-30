@@ -86,6 +86,37 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(rows[1][rows[0].index("Sprzedawca")], DEFAULT_SETTINGS["company_name"])
             self.assertEqual(rows[1][rows[0].index("NIP sprzedawcy")], "6272789387")
 
+    def test_area_units_are_exported_without_appearing_as_kilograms(self) -> None:
+        import pymupdf
+        from openpyxl import load_workbook
+
+        area_item = {
+            **self.estimate["items"][0],
+            "material_basis": "m2", "price_per_m2": "100", "used_area_m2": "0.00025",
+            "price_per_kg": "0", "used_weight_kg": "0",
+        }
+        estimate = {**self.estimate, "items": [area_item, self.estimate["items"][0]]}
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            csv_path = Path(temporary_directory) / "area.csv"
+            xlsx_path = Path(temporary_directory) / "area.xlsx"
+            export_estimate_csv(estimate, csv_path, DEFAULT_SETTINGS)
+            export_estimate_xlsx(estimate, xlsx_path, DEFAULT_SETTINGS)
+            with csv_path.open(encoding="utf-8-sig", newline="") as file:
+                headers, area_row, kg_row = list(csv.reader(file, delimiter=";"))
+            self.assertEqual(area_row[headers.index("Masa (kg/szt. lub razem)")], "")
+            self.assertEqual(area_row[headers.index("Powierzchnia (m²/szt. lub razem)")], "0.00025")
+            self.assertEqual(kg_row[headers.index("Jednostka materiału")], "kg")
+            sheet = load_workbook(xlsx_path).active
+            xlsx_headers = [cell.value for cell in sheet[1]]
+            self.assertEqual(sheet.cell(2, xlsx_headers.index("Powierzchnia (m²/szt. lub razem)") + 1).value, 0.00025)
+            for kind in ("offer", "office", "internal"):
+                output = BytesIO()
+                export_estimate_pdf(estimate, DEFAULT_SETTINGS, output, kind)
+                with pymupdf.open(stream=output.getvalue(), filetype="pdf") as document:
+                    text = " ".join(page.get_text() for page in document)
+                self.assertIn("m²", text)
+                self.assertTrue("0,00025" in text or "0.00025" in text)
+
     def test_xlsx_has_numeric_cells_and_sanitizes_formula_cells(self) -> None:
         from openpyxl import load_workbook
 

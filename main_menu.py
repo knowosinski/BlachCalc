@@ -19,6 +19,8 @@ from dashboard_shared import (
     parse_ui_scale_percent,
     theme_color,
 )
+from feedback import add_feedback_tooltip, send_feedback_workbook
+from feedback_store import FeedbackWorkbook, feedback_workbook_path
 from storage import DEFAULT_SETTINGS, Storage
 from version import APP_VERSION
 
@@ -85,7 +87,7 @@ class MainMenuView(tk.Frame):
         border = _app_color(self.app, BORDER)
         self.configure(background=background)
 
-        top = tk.Frame(self, background=background, padx=30, pady=20)
+        top = tk.Frame(self, background=background, padx=30, pady=10)
         top.pack(fill="x")
         tk.Label(
             top,
@@ -103,24 +105,26 @@ class MainMenuView(tk.Frame):
         ).pack(side="right")
         self.feedback_button = ttk.Button(
             top,
-            text="Feedback",
-            command=self.app.open_feedback,
+            text="⚑",
+            width=3,
+            command=lambda: self.app.open_feedback("Menu główne"),
         )
         self.feedback_button.pack(side="right", padx=(0, 12))
+        add_feedback_tooltip(self.feedback_button)
 
         stage = tk.Frame(self, background=background)
-        stage.pack(fill="both", expand=True, padx=24, pady=(0, 24))
+        stage.pack(fill="both", expand=True, padx=24, pady=(0, 8))
         card = tk.Frame(
             stage,
             background=surface,
             highlightthickness=1,
             highlightbackground=border,
             padx=48,
-            pady=34,
+            pady=10,
         )
         card.place(relx=0.5, rely=0.48, anchor="center")
 
-        tk.Frame(card, background=accent, height=4, width=76).pack(pady=(0, 22))
+        tk.Frame(card, background=accent, height=4, width=76).pack(pady=(0, 10))
         logo_path = resource_path("logo.png")
         if not logo_path.is_file():
             raise FileNotFoundError(f"Nie znaleziono logo Izo-Technika:\n{logo_path}")
@@ -130,13 +134,13 @@ class MainMenuView(tk.Frame):
             image=self.logo_image,
             background=surface,
             borderwidth=0,
-        ).pack(pady=(0, 22))
+        ).pack(pady=(0, 10))
         tk.Label(
             card,
             text="BlachCalc",
             background=surface,
             foreground=text,
-            font=("Segoe UI", 28, "bold"),
+            font=("Segoe UI", 24, "bold"),
         ).pack()
         tk.Label(
             card,
@@ -146,7 +150,23 @@ class MainMenuView(tk.Frame):
             font=("Segoe UI", 11),
             wraplength=560,
             justify="center",
-        ).pack(pady=(5, 24))
+        ).pack(pady=(5, 5))
+        tk.Label(
+            card,
+            text="ALPHA RELEASE",
+            background=surface,
+            foreground=accent,
+            font=("Segoe UI", 10, "bold"),
+        ).pack()
+        tk.Label(
+            card,
+            text="Aplikacja jest w fazie testów praktycznych.\nMogą występować błędy — zgłaszaj je przez feedback ⚑.",
+            background=surface,
+            foreground=text,
+            font=("Segoe UI", 9),
+            wraplength=560,
+            justify="center",
+        ).pack(pady=(3, 8))
 
         actions = tk.Frame(card, background=surface)
         actions.pack(fill="x")
@@ -156,19 +176,31 @@ class MainMenuView(tk.Frame):
             style="Primary.TButton",
             command=self.app.start_application,
         )
-        self.start_button.pack(fill="x", pady=4)
+        self.start_button.pack(fill="x", pady=1)
         ttk.Button(
             actions,
             text="Ustawienia ekranu i okna",
             command=self.open_settings,
-        ).pack(fill="x", pady=4)
+        ).pack(fill="x", pady=1)
         ttk.Button(
             actions,
             text="O aplikacji",
             command=self.open_about,
-        ).pack(fill="x", pady=4)
+        ).pack(fill="x", pady=1)
+        self.feedback_table_button = ttk.Button(
+            actions,
+            text="Otwórz tabelę feedbacku",
+            command=self.open_feedback_table,
+        )
+        self.feedback_table_button.pack(fill="x", pady=1)
+        self.feedback_send_button = ttk.Button(
+            actions,
+            text="Wyślij bazę feedbacku",
+            command=lambda: send_feedback_workbook(self.app, feedback_workbook_path()),
+        )
+        self.feedback_send_button.pack(fill="x", pady=1)
         folders = ttk.Frame(card, style="Card.TFrame")
-        folders.pack(fill="x", pady=(12, 0))
+        folders.pack(fill="x", pady=(6, 0))
         for column in range(3):
             folders.columnconfigure(column, weight=1, uniform="folder_buttons")
         self.app_folder_button = ttk.Button(
@@ -196,7 +228,7 @@ class MainMenuView(tk.Frame):
             background=background,
             foreground=muted,
             font=("Segoe UI", 9),
-        ).pack(side="bottom", pady=(0, 18))
+        ).pack(side="bottom", pady=(0, 6))
 
     def open_settings(self) -> None:
         WindowSettingsDialog(self.app, self.storage, self.user_id)
@@ -317,7 +349,7 @@ class MainMenuView(tk.Frame):
         ttk.Button(
             about_actions,
             text="Zgłoś feedback",
-            command=self.app.open_feedback,
+            command=lambda: self.app.open_feedback("O aplikacji"),
         ).pack(side="left")
         ttk.Button(
             about_actions,
@@ -333,6 +365,18 @@ class MainMenuView(tk.Frame):
             Path(settings.get("offer_export_directory", str(offer_export_directory()))),
             "wycen",
         )
+
+    def open_feedback_table(self) -> None:
+        workbook = FeedbackWorkbook(feedback_workbook_path())
+        try:
+            workbook.ensure_exists()
+            os.startfile(str(workbook.path))
+        except (OSError, ValueError) as error:
+            messagebox.showerror(
+                "Tabela feedbacku",
+                f"Nie udało się otworzyć tabeli feedbacku:\n{error}",
+                parent=self.app,
+            )
 
     def open_wz_folder(self) -> None:
         settings = self.storage.get_settings(self.user_id)
@@ -496,7 +540,7 @@ class WindowSettingsDialog:
         ttk.Button(
             actions,
             text="Zgłoś feedback",
-            command=self.app.open_feedback,
+            command=lambda: self.app.open_feedback("Ustawienia ekranu i okna"),
         ).pack(side="left")
         ttk.Button(actions, text="Anuluj", command=self.dialog.destroy).pack(side="right")
         ttk.Button(

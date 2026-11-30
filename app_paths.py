@@ -37,7 +37,7 @@ def feedback_export_directory() -> Path:
 
 
 def ensure_export_directories(settings: dict[str, str] | None = None) -> None:
-    """Tworzy BLACHCALC\\OFERTY, WZ i EXCEL; przenosi dane ze starego folderu, jeśli istnieje."""
+    """Tworzy foldery eksportu i zachowuje pliki ze starej lokalizacji."""
     if settings is not None:
         directories = (
             Path(settings["offer_export_directory"]).expanduser(),
@@ -45,24 +45,55 @@ def ensure_export_directories(settings: dict[str, str] | None = None) -> None:
             Path(settings["excel_export_directory"]).expanduser(),
             Path(settings["print_jobs_directory"]).expanduser(),
         )
-        for directory in directories:
-            directory.mkdir(parents=True, exist_ok=True)
-        return
+        defaults = (offer_export_directory(), wz_export_directory(), excel_export_directory())
+        migrate_legacy = all(
+            actual.resolve() == default.resolve()
+            for actual, default in zip(directories, defaults)
+        )
+    else:
+        directories = (offer_export_directory(), wz_export_directory(), excel_export_directory())
+        migrate_legacy = True
     root = export_root_directory()
     legacy = root.parent / LEGACY_EXPORT_ROOT_NAME
-    try:
-        if legacy.is_dir() and not root.exists():
-            legacy.rename(root)
-            offers = offer_export_directory()
-            offers.mkdir(parents=True, exist_ok=True)
-            for child in list(root.iterdir()):
-                if child.is_dir() and child.name not in {"OFERTY", "WZ", "EXCEL"}:
-                    child.rename(offers / child.name)
-        for directory in (offer_export_directory(), wz_export_directory(), excel_export_directory()):
-            directory.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        # Foldery zostaną utworzone przy pierwszym zapisie pliku.
-        pass
+    if migrate_legacy and legacy.is_dir() and not root.exists():
+        legacy.rename(root)
+        offers = offer_export_directory()
+        offers.mkdir(parents=True, exist_ok=True)
+        for child in list(root.iterdir()):
+            if child.name not in {"OFERTY", "WZ", "EXCEL", "FEEDBACK"}:
+                target = offers / child.name
+                if not target.exists():
+                    child.rename(target)
+                elif child.is_dir():
+                    copy_export_directory(child, target)
+                else:
+                    _copy_file_without_overwrite(str(child), str(target))
+    for directory in directories:
+        directory.mkdir(parents=True, exist_ok=True)
+    migration_marker = root / ".blachcalc-legacy-exports-migrated"
+    if migrate_legacy and legacy.is_dir() and not migration_marker.exists():
+        offers = offer_export_directory()
+        for child in legacy.iterdir():
+            if child.is_dir() and child.name in {"OFERTY", "WZ", "EXCEL", "FEEDBACK"}:
+                copy_export_directory(child, root / child.name)
+            elif child.is_dir():
+                copy_export_directory(child, offers / child.name)
+            else:
+                _copy_file_without_overwrite(str(child), str(offers / child.name))
+        migration_marker.write_text("OK\n", encoding="utf-8")
+
+
+def _copy_file_without_overwrite(source_file: str, target_file: str) -> str:
+    source = Path(source_file)
+    original = Path(target_file)
+    target = original
+    index = 1
+    while target.exists():
+        if target.is_file() and filecmp.cmp(source, target, shallow=False):
+            return str(target)
+        target = original.with_name(f"{source.stem} (import {index}){source.suffix}")
+        index += 1
+    return str(shutil.copy2(source, target))
 
 
 def copy_export_directory(source: str | Path, destination: str | Path) -> bool:
@@ -76,25 +107,11 @@ def copy_export_directory(source: str | Path, destination: str | Path) -> bool:
         raise ValueError("Nowa lokalizacja eksportu nie może zawierać starego folderu ani znajdować się w nim.")
     destination_path.mkdir(parents=True, exist_ok=True)
 
-    def copy_without_overwrite(source_file: str, target_file: str) -> str:
-        target = Path(target_file)
-        if target.exists():
-            if filecmp.cmp(source_file, target, shallow=False):
-                return str(target)
-            source_path = Path(source_file)
-            index = 1
-            while target.exists():
-                target = Path(target_file).with_name(
-                    f"{source_path.stem} (import {index}){source_path.suffix}"
-                )
-                index += 1
-        return str(shutil.copy2(source_file, target))
-
     shutil.copytree(
         source_path,
         destination_path,
         dirs_exist_ok=True,
-        copy_function=copy_without_overwrite,
+        copy_function=_copy_file_without_overwrite,
     )
     return True
 

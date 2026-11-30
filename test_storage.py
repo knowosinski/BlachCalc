@@ -65,6 +65,34 @@ def estimate_items() -> list[dict[str, object]]:
 
 
 class StorageTests(unittest.TestCase):
+    def test_backup_and_restore_reject_the_active_database(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "database.sqlite3"
+            storage = Storage(path)
+            for selected_path in (path, path.parent / "." / path.name):
+                for operation in (storage.backup, storage.restore_backup):
+                    with self.subTest(operation=operation.__name__, path=selected_path):
+                        with mock.patch.object(storage, "_connect", side_effect=AssertionError("must not connect")):
+                            with self.assertRaisesRegex(ValueError, "aktywnej bazy"):
+                                operation(selected_path)
+            with closing(sqlite3.connect(path)) as connection:
+                self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+
+    def test_backup_and_restore_reject_hard_link_to_active_database(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "database.sqlite3"
+            storage = Storage(path)
+            alias = path.parent / "alias.sqlite3"
+            try:
+                os.link(path, alias)
+            except OSError as error:
+                self.skipTest(f"System plików nie obsługuje dowiązań twardych: {error}")
+            for operation in (storage.backup, storage.restore_backup):
+                with self.subTest(operation=operation.__name__):
+                    with mock.patch.object(storage, "_connect", side_effect=AssertionError("must not connect")):
+                        with self.assertRaisesRegex(ValueError, "aktywnej bazy"):
+                            operation(alias)
+
     def test_new_database_does_not_create_feedback_table(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             storage = Storage(Path(temporary_directory) / "test.sqlite3")
