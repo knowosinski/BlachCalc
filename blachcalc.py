@@ -11,10 +11,11 @@ from PIL import ImageTk
 
 from app_paths import resource_path
 from app_paths import ensure_export_directories
-from feedback import FeedbackDialog
+from feedback import FeedbackDialog, add_feedback_tooltip, add_window_feedback_button
 from feedback_store import migrate_legacy_feedback
 from main_menu import MainMenuView
 from material_library import load_materials, material_label
+from manual_quote_ui import ManualQuoteDialog
 from quote_domain import DEFAULT_OPERATION, OPERATIONS
 from exports import (
     OFFICE_FONT_SCALE_DEFAULT_PERCENT,
@@ -104,6 +105,7 @@ class BlachCalcApp(tk.Tk):
         self._test_demo_armed = False
         self._configure_styles()
         self.bind_all("<Map>", self._theme_mapped_widget, add="+")
+        self.bind_all("<Map>", lambda event: add_window_feedback_button(self, event), add="+")
         self.bind_all("<<NotebookTabChanged>>", self._notebook_tab_changed, add="+")
         self.bind_all("<Escape>", self._leave_fullscreen_mode, add="+")
         for shortcut in ("<Control-Shift-e>", "<Control-Shift-E>"):
@@ -864,7 +866,7 @@ class BlachCalcApp(tk.Tk):
                     "-background",
                     color(WHITE),
                     "-foreground",
-                    contrasting_text_color(color("#DCE9F7")),
+                    color(INK),
                     "-highlightbackground",
                     color(BORDER),
                     "-highlightcolor",
@@ -886,8 +888,8 @@ class BlachCalcApp(tk.Tk):
         self._clear()
         LoginView(self, self.storage).pack(expand=True, fill="both")
 
-    def open_feedback(self) -> None:
-        FeedbackDialog(self)
+    def open_feedback(self, panel: str = "Nieznany", parent: tk.Misc | None = None) -> None:
+        FeedbackDialog(self, panel=panel, parent=parent)
 
     def show_main_menu(self, user_id: int, username: str) -> None:
         self.user_id = user_id
@@ -933,11 +935,14 @@ class LoginView(ttk.Frame):
         self.form = tk.Frame(card, bg=WHITE)
         self.form.pack(fill="x")
         self._render_form()
-        ttk.Button(
+        feedback_button = ttk.Button(
             self,
-            text="Zgłoś feedback",
-            command=self.app.open_feedback,
-        ).place(relx=0.98, rely=0.97, anchor="se")
+            text="⚑",
+            width=3,
+            command=lambda: self.app.open_feedback("Logowanie"),
+        )
+        feedback_button.place(relx=0.98, rely=0.97, anchor="se")
+        add_feedback_tooltip(feedback_button)
 
     def _render_form(self) -> None:
         for child in self.form.winfo_children():
@@ -1062,6 +1067,7 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
         self.item_photo_data: bytes | None = None
         self.item_photo_name = ""
         self.item_photo_thumbnail: ImageTk.PhotoImage | None = None
+        self._global_bindings: list[tuple[str, str]] = []
 
         self.bind("<Destroy>", self._cancel_pending_estimate_preview, add="+")
         self._build()
@@ -1073,6 +1079,9 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
     def _cancel_pending_estimate_preview(self, event: tk.Event) -> None:
         if event.widget is not self:
             return
+        for sequence, funcid in self._global_bindings:
+            self.app._unbind(("bind", "all", sequence), funcid)
+        self._global_bindings.clear()
         for attribute in (
             "_preview_resize_after_id",
             "_delivery_note_save_after_id",
@@ -1145,10 +1154,16 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
         ttk.Button(header, text="⚙  Ustawienia", command=self.open_settings).pack(side="right", padx=(8, 0))
         self.feedback_button = ttk.Button(
             header,
-            text="Feedback",
-            command=self.app.open_feedback,
+            text="⚑",
+            width=3,
+            command=self._open_feedback,
         )
         self.feedback_button.pack(side="right", padx=(8, 0))
+        add_feedback_tooltip(self.feedback_button)
+        self.main_menu_button = ttk.Button(
+            header, text="Menu główne", command=self._return_to_main_menu
+        )
+        self.main_menu_button.pack(side="right", padx=(8, 0))
         exit_action = self.app.show_login if LOGIN_ENABLED else self.app.close_application
         exit_label = "Wyloguj" if LOGIN_ENABLED else "Zamknij"
         ttk.Button(header, text=exit_label, style="Quiet.TButton", command=exit_action).pack(side="right")
@@ -1231,6 +1246,11 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
             command=self._start_new_estimate,
         )
         self.new_estimate_button.pack(side="right", padx=(0, 8))
+        ttk.Button(
+            quote_action_bar,
+            text="Wycena ręczna",
+            command=lambda: ManualQuoteDialog(self),
+        ).pack(side="right", padx=(0, 8))
         self.history_tab = tk.Frame(self.main_content, bg=BACKGROUND, padx=4, pady=12)
         self.customers_tab = tk.Frame(self.main_content, bg=BACKGROUND, padx=4, pady=12)
         self.summary_tab = tk.Frame(self.main_content, bg=BACKGROUND, padx=4, pady=12)
@@ -1243,7 +1263,7 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
         self._build_delivery_note_tab()
         self._build_pdf_preview_tab()
         self._bind_mousewheel_events(self)
-        self.bind_all("<Return>", self._focus_next_entry, add="+")
+        self._bind_global("<Return>", self._focus_next_entry)
         self._bind_quote_history_shortcuts(self.quote_tab)
         self._bind_quote_history_shortcuts(self.sidebar)
         self._initialize_quote_history()
@@ -1277,9 +1297,35 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
         self._update_theme_button()
 
     def _bind_mousewheel_events(self, parent: tk.Widget) -> None:
-        self.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
-        self.bind_all("<Button-4>", self._on_mousewheel_button, add="+")
-        self.bind_all("<Button-5>", self._on_mousewheel_button, add="+")
+        self._bind_global("<MouseWheel>", self._on_mousewheel)
+        self._bind_global("<Button-4>", self._on_mousewheel_button)
+        self._bind_global("<Button-5>", self._on_mousewheel_button)
+
+    def _bind_global(self, sequence: str, handler: Any) -> None:
+        funcid = self.bind_all(sequence, handler, add="+")
+        if funcid is not None:
+            self._global_bindings.append((sequence, funcid))
+
+    def _open_feedback(self) -> None:
+        panels = {
+            "quote": "Menu wyceny",
+            "history": "Historia wycen",
+            "customers": "Kartoteka klientów",
+            "summary": "Podsumowanie oferty",
+            "delivery_note": "Dokument WZ",
+            "pdf_preview": "Podgląd dokumentu",
+        }
+        self.app.open_feedback(panels[self.current_page])
+
+    def _return_to_main_menu(self) -> None:
+        if not messagebox.askyesno(
+            "Menu główne",
+            "Wrócić do menu głównego? Niezapisane dane wyceny zostaną utracone.",
+            parent=self,
+        ):
+            return
+        if self.save_delivery_note_draft():
+            self.app.show_main_menu(self.user_id, self.username)
 
     def _build_navigation(self) -> None:
         navigation = tk.Frame(self.sidebar, bg=WHITE, padx=14, pady=16)
@@ -1425,8 +1471,8 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
         )
         for sequences, handler in shortcuts:
             for sequence in sequences:
-                self.bind_all(sequence, lambda event, action=handler: self._run_shortcut(event, action), add="+")
-        self.bind_all("<F1>", lambda event: self._run_shortcut(event, self._show_shortcuts_help), add="+")
+                self._bind_global(sequence, lambda event, action=handler: self._run_shortcut(event, action))
+        self._bind_global("<F1>", lambda event: self._run_shortcut(event, self._show_shortcuts_help))
 
     def _run_shortcut(self, event: tk.Event, action: Any) -> str | None:
         try:
@@ -1464,6 +1510,7 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
                     "material",
                     "thickness_mm",
                     "used_weight_kg",
+                    "used_area_m2",
                     "dimension_1",
                     "dimension_2",
                     "hole_diameters",
@@ -1621,6 +1668,7 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
         index = chain.index(event.widget) + step
         while 0 <= index < len(chain) and (
             str(chain[index].cget("state")) == "disabled"
+            or (chain[index] is self.material_price_entry and str(chain[index].cget("state")) == "readonly")
             or not chain[index].winfo_ismapped()
         ):
             index += step
@@ -1666,7 +1714,8 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
     def _update_currency_labels(self) -> None:
         currency = getattr(self, "quote_currency", "PLN")
         if hasattr(self, "price_per_kg_label"):
-            self.price_per_kg_label.configure(text=f"Cena materiału ({currency}/kg)")
+            unit = "m²" if self.item_vars["material_basis"].get() == "m2" else "kg"
+            self.price_per_kg_label.configure(text=f"Cena materiału ({currency}/{unit})")
         if hasattr(self, "burning_rate_label"):
             self.burning_rate_label.configure(text=f"Stawka palenia ({currency}/godz.)")
 
@@ -2246,6 +2295,9 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
             "quantity": tk.StringVar(value="1"),
             "price_per_kg": tk.StringVar(value=self.settings["price_per_kg"]),
             "used_weight_kg": tk.StringVar(),
+            "material_basis": tk.StringVar(value="kg"),
+            "price_per_m2": tk.StringVar(),
+            "used_area_m2": tk.StringVar(),
             "dimension_1": tk.StringVar(),
             "dimension_2": tk.StringVar(),
             "bending_count": tk.StringVar(value="0"),
@@ -2257,6 +2309,14 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
             "burning_rate_per_hour": tk.StringVar(value=self.settings["burning_rate_per_hour"]),
             "vat_percent": tk.StringVar(value=self.settings["vat_percent"]),
         }
+        basis_row = tk.Frame(mode_panel, bg=mode_background)
+        basis_row.grid(row=2, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        tk.Label(basis_row, text="Materiał:", bg=mode_background, fg=MUTED).pack(side="left", padx=(0, 8))
+        for value, label in (("kg", "Za kilogram"), ("m2", "Za m²")):
+            ttk.Radiobutton(
+                basis_row, text=label, variable=self.item_vars["material_basis"],
+                value=value, command=self._update_calculation_form,
+            ).pack(side="left", padx=(0, 8))
         section_background = "#F8FAFC"
         self.item_details_panel = tk.Frame(
             item_body,
@@ -2397,6 +2457,7 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
             background=section_background,
         )
         self.item_field_cells["used_weight_kg"] = self.weight_entry.master
+        self.item_field_cells["used_area_m2"] = self.weight_entry.master
         operation_cell = tk.Frame(self.item_details_body, bg=section_background)
         operation_cell.grid(row=5, column=0, sticky="ew", padx=5, pady=5)
         tk.Label(
@@ -2527,7 +2588,9 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
             background=section_background,
         )
         self.price_per_kg_label = price_entry.master.winfo_children()[0]
+        self.material_price_entry = price_entry
         self.item_field_cells["price_per_kg"] = price_entry.master
+        self.item_field_cells["price_per_m2"] = price_entry.master
         time_cell = tk.Frame(self.item_calculation_body, bg=section_background)
         self.time_cell = time_cell
         time_cell.grid(row=1, column=0, sticky="ew", padx=5, pady=5)
@@ -2569,7 +2632,7 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
         self.rate_hint_cell = tk.Frame(self.item_calculation_body, bg=section_background)
         tk.Label(
             self.rate_hint_cell,
-            text="Zmiana stawek\nw Ustawieniach",
+            text="Stawki kg i palenia\nzmienisz w Ustawieniach",
             bg=section_background,
             fg=MUTED,
             font=("Segoe UI", 8),
@@ -2603,6 +2666,7 @@ class DashboardView(DashboardQuoteMixin, DashboardCustomerMixin, DashboardDocume
             self.weight_entry,
             self.bending_count_entry,
             *self.dimensions_entries,
+            price_entry,
             *time_entries,
         ]
         for chain_widget in self._item_focus_chain:

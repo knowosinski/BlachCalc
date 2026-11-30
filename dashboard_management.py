@@ -483,7 +483,8 @@ class DashboardCustomerMixin:
             return
         if not messagebox.askyesno("Usuń klienta", "Usunąć dane klienta? Zapisane wyceny i ich dane pozostaną bez zmian.", parent=self):
             return
-        self._backup_before_destructive_change("usuniecie-klienta")
+        if not self._backup_before_destructive_change("usuniecie-klienta"):
+            return
         try:
             self.storage.delete_customer(self.user_id, int(selected[0]))
         except sqlite3.Error as error:
@@ -1965,13 +1966,17 @@ class DashboardCustomerMixin:
                 return
             try:
                 self.storage.backup(filename)
-            except (OSError, sqlite3.Error) as error:
+            except (OSError, sqlite3.Error, ValueError) as error:
                 messagebox.showerror("Kopia zapasowa", f"Nie udało się utworzyć kopii:\n{error}", parent=dialog)
                 return
             messagebox.showinfo("Kopia zapasowa", f"Zapisano kopię:\n{filename}", parent=dialog)
 
         def restore() -> None:
-            self.storage.backup_directory.mkdir(parents=True, exist_ok=True)
+            try:
+                self.storage.backup_directory.mkdir(parents=True, exist_ok=True)
+            except OSError as error:
+                messagebox.showerror("Przywracanie kopii", f"Nie udało się otworzyć folderu kopii:\n{error}", parent=dialog)
+                return
             filename = filedialog.askopenfilename(
                 parent=dialog,
                 title="Wybierz kopię zapasową do przywrócenia",
@@ -2270,7 +2275,7 @@ class DashboardCustomerMixin:
         ttk.Button(
             navigation,
             text="Zgłoś feedback",
-            command=self.app.open_feedback,
+            command=lambda: self.app.open_feedback("Ustawienia"),
         ).grid(row=0, column=2, sticky="w", padx=(8, 0))
 
     def open_offer_page_editor(self, parent: tk.Misc) -> None:

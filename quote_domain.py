@@ -1,5 +1,5 @@
 from collections.abc import Mapping
-from decimal import Decimal, DecimalException, ROUND_HALF_UP
+from decimal import Decimal, DecimalException, ROUND_HALF_UP, localcontext
 from typing import Any
 
 
@@ -178,7 +178,8 @@ def item_geometry_parts(item: Mapping[str, Any]) -> list[str]:
 def is_pending_full_batch(item: Mapping[str, Any]) -> bool:
     """Pozycja pełnej partii, której masa i czas zostaną podane przy zatwierdzaniu wyceny."""
     try:
-        return item.get("calculation_mode") == "full_batch" and Decimal(str(item["used_weight_kg"])) <= 0
+        amount_key = "used_area_m2" if item.get("material_basis") == "m2" else "used_weight_kg"
+        return item.get("calculation_mode") == "full_batch" and Decimal(str(item[amount_key])) <= 0
     except (DecimalException, KeyError, TypeError):
         return False
 
@@ -189,28 +190,40 @@ def split_full_batch(
     total_seconds: int,
 ) -> list[tuple[Decimal, int]]:
     """Dzieli masę i czas palenia pełnej partii na pozycje proporcjonalnie do ilości sztuk."""
-    quantities = [Decimal(int(item["quantity"])) for item in items]
+    if not items:
+        return []
+    quantities = [int(item["quantity"]) for item in items]
+    if any(quantity <= 0 for quantity in quantities) or not total_weight.is_finite() or total_weight < 0 or total_seconds < 0:
+        raise ValueError("Ilość, masa i czas partii muszą być prawidłowe i nieujemne.")
     total_quantity = sum(quantities)
-    shares: list[tuple[Decimal, int]] = []
-    allocated_weight = Decimal(0)
-    allocated_seconds = 0
-    for index, quantity in enumerate(quantities):
-        if index == len(quantities) - 1:
-            weight = total_weight - allocated_weight
-            seconds = total_seconds - allocated_seconds
-        else:
-            weight = (total_weight * quantity / total_quantity).quantize(Decimal("0.001"))
-            seconds = int((Decimal(total_seconds) * quantity / total_quantity).to_integral_value())
-        shares.append((weight, seconds))
-        allocated_weight += weight
-        allocated_seconds += seconds
-    return shares
+
+    def distribute(total: int) -> list[int]:
+        shares_and_remainders = [divmod(total * quantity, total_quantity) for quantity in quantities]
+        result = [share for share, _remainder in shares_and_remainders]
+        remaining = total - sum(result)
+        order = sorted(range(len(items)), key=lambda index: shares_and_remainders[index][1], reverse=True)
+        for index in order[:remaining]:
+            result[index] += 1
+        return result
+
+    with localcontext() as context:
+        context.prec = 50
+        places = 18 if items[0].get("material_basis") == "m2" else max(3, -total_weight.as_tuple().exponent)
+        quantum = Decimal(1).scaleb(-places)
+        units = int(total_weight / quantum)
+        while units < len(items) and units > 0 and places < 18:
+            places += 1
+            quantum = Decimal(1).scaleb(-places)
+            units *= 10
+        weights = [Decimal(share) * quantum for share in distribute(units)]
+    return list(zip(weights, distribute(total_seconds)))
 
 
 def apply_item_batch_share(item: Mapping[str, Any], weight: Decimal, duration_seconds: int) -> dict[str, Any]:
     """Przelicza pozycję pełnej partii po przypisaniu jej masy i czasu palenia."""
+    area = item.get("material_basis") == "m2"
     quote = calculate_quote(
-        parse_decimal(str(item["price_per_kg"]), "Cena materiału za kg"),
+        parse_decimal(str(item["price_per_m2"] if area else item["price_per_kg"]), "Cena materiału"),
         weight,
         duration_seconds,
         parse_decimal(str(item["burning_rate_per_hour"]), "Stawka palenia"),
@@ -227,7 +240,7 @@ def apply_item_batch_share(item: Mapping[str, Any], weight: Decimal, duration_se
     )
     return {
         **item,
-        "used_weight_kg": str(weight),
+        ("used_area_m2" if area else "used_weight_kg"): str(weight),
         "duration_seconds": duration_seconds,
         "material_cost": str(quote.material_cost),
         "burning_cost": str(quote.burning_cost),
@@ -276,10 +289,11 @@ def recalculate_estimate_for_settings(
                 ),
             }
         else:
-            item_price = price_per_kg
+            area = item.get("material_basis") == "m2"
+            item_price = parse_decimal(str(item["price_per_m2"]), "Cena materiału za m²") if area else price_per_kg
             quote = calculate_quote(
                 item_price,
-                parse_decimal(str(item["used_weight_kg"]), "Masa materiału"),
+                parse_decimal(str(item["used_area_m2"] if area else item["used_weight_kg"]), "Ilość materiału"),
                 int(item["duration_seconds"]),
                 burning_rate,
                 vat,
@@ -295,7 +309,7 @@ def recalculate_estimate_for_settings(
             )
             item = {
                 **item,
-                "price_per_kg": str(item_price),
+                ("price_per_m2" if area else "price_per_kg"): str(item_price),
                 "burning_rate_per_hour": str(burning_rate),
                 "vat_percent": str(vat),
                 "bending_unit_price": str(bending_unit_price),

@@ -56,6 +56,14 @@ Górny pasek roboczy pozostaje widoczny podczas przechodzenia między kartami:
 
 5. FORMULARZ WYCENY
 
+Wycena ręczna: użyj przycisku Wycena ręczna na dolnym pasku. Wpisz gotowe
+dane każdej pozycji, wybierając masę (kg) lub powierzchnię (m²). Netto i VAT
+wpisujesz osobno dla pozycji i dla całej wyceny; brutto jest obliczane
+automatycznie. Suma całej wyceny jest niezależna od sum pozycji. Materiał
+i palenie nie są przeliczane. Podpisy kolumn można zmienić, a założenia
+pod tabelą są widoczne tylko w ofercie biurowej. Po zapisaniu wycena trafia
+do historii, skąd można ją ponownie edytować i eksportować.
+
 1. W menu po lewej wybierz Nowa wycena.
 2. Wybierz zleceniodawcę z listy albo dodaj go w Kartotece klientów.
 3. Wpisz numer zamówienia.
@@ -134,11 +142,18 @@ są usuwane automatycznie po upływie 24 godzin.
    startowego, górnego paska oraz ustawień.
 2. Wpisz imię i nazwisko, wybierz kategorię i opisz problem albo pomysł.
    E-mail kontaktowy jest opcjonalny.
-3. Kliknij Zapisz i utwórz szkic e-maila. Zgłoszenie jest zapisywane
+3. Kliknij Zapisz. Zgłoszenie jest zapisywane
    w pliku Dokumenty\BLACHCALC\FEEDBACK\FEEDBACK.xlsx razem z autorem,
-   kategorią oraz datą i godziną.
-4. Otworzy się szkic wiadomości do k.nowosinski@izotechnika-cnc.pl.
-   Sprawdź treść i kliknij Wyślij w swoim programie pocztowym.
+   kategorią, nazwą panelu oraz datą i godziną.
+4. Aby wysłać wszystkie zgłoszenia, kliknij „Wyślij bazę feedbacku” w menu
+   głównym. Otworzy się szkic wiadomości do k.nowosinski@izotechnika-cnc.pl
+   i folder z plikiem. Dołącz ręcznie cały plik Excel, sprawdź wiadomość
+   i wyślij ją w swoim programie pocztowym.
+
+Przycisk „Otwórz tabelę feedbacku” w menu głównym otwiera arkusz, a jeśli
+jeszcze go nie ma — tworzy go. W starszych zgłoszeniach panel ma wartość
+„Nieznany”. Przycisk „Menu główne” w aplikacji umożliwia powrót po
+potwierdzeniu utraty niezapisanej wyceny; szkic WZ zostaje zapisany.
 
 Jeśli nie ma skonfigurowanego programu pocztowego, zgłoszenie pozostaje
 w arkuszu; można wysłać wiadomość ręcznie na powyższy adres. Jeśli aplikacja

@@ -21,6 +21,20 @@ from quote_domain import (
 
 
 class QuoteDomainTests(unittest.TestCase):
+    def test_area_full_batch_preserves_small_areas_and_recalculates(self) -> None:
+        items = [{
+            "material_basis": "m2", "calculation_mode": "full_batch",
+            "quantity": 1, "used_weight_kg": "0", "used_area_m2": "0",
+            "price_per_kg": "0", "price_per_m2": "1000",
+            "burning_rate_per_hour": "0", "vat_percent": "23",
+        } for _ in range(2)]
+        shares = split_full_batch(items, Decimal("0.0002"), 60)
+        self.assertEqual([share[0] for share in shares], [Decimal("0.0001"), Decimal("0.0001")])
+        updated = apply_item_batch_share(items[0], *shares[0])
+        self.assertEqual(updated["material_cost"], "0.10")
+        self.assertEqual(updated["used_weight_kg"], "0")
+        self.assertFalse(is_pending_full_batch(updated))
+
     def test_formats_amounts_using_polish_currency_conventions(self) -> None:
         self.assertEqual(format_pln("1234567.8"), "1 234 567,80 zł")
 
@@ -209,6 +223,19 @@ class QuoteDomainTests(unittest.TestCase):
         self.assertEqual(sum(weight for weight, _ in shares), Decimal("10"))
         self.assertEqual(sum(seconds for _, seconds in shares), 1000)
         self.assertEqual(shares[0], (Decimal("1.667"), 167))
+
+    def test_full_batch_never_allocates_negative_values_after_rounding(self) -> None:
+        items = [{"quantity": 1} for _ in range(6)]
+        shares = split_full_batch(items, Decimal("0.004"), 4)
+        self.assertEqual(sum(weight for weight, _ in shares), Decimal("0.004"))
+        self.assertEqual(sum(seconds for _, seconds in shares), 4)
+        self.assertTrue(all(weight >= 0 and seconds >= 0 for weight, seconds in shares))
+        self.assertEqual(sorted(seconds for _, seconds in shares), [0, 0, 1, 1, 1, 1])
+
+    def test_full_batch_preserves_input_precision(self) -> None:
+        shares = split_full_batch([{"quantity": 1}, {"quantity": 1}], Decimal("0.0001"), 1)
+        self.assertEqual(sum(weight for weight, _ in shares), Decimal("0.0001"))
+        self.assertEqual([weight for weight, _ in shares], [Decimal("0.00005"), Decimal("0.00005")])
 
     def test_apply_item_batch_share_prices_full_batch_item_once(self) -> None:
         item = {

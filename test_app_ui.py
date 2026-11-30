@@ -12,13 +12,78 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
-from ui_harness import SharedAppTestCase
+from ui_harness import SharedAppTestCase, walk
 from blachcalc import DashboardView
 from feedback import FeedbackDialog
 from main_menu import MainMenuView, WindowSettingsDialog, application_directory
 
 
 class AppUiTests(SharedAppTestCase):
+    def test_excel_copy_preserves_existing_file_with_same_name(self) -> None:
+        from app_paths import excel_copy_path
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.view.settings["excel_export_directory"] = directory
+            existing = excel_copy_path(Path(directory), "oferta.pdf")
+            existing.parent.mkdir(parents=True)
+            existing.write_bytes(b"existing")
+            note = self.view._save_excel_copy(lambda path: path.write_bytes(b"new"), "oferta.pdf", self.view)
+            self.assertEqual(existing.read_bytes(), b"existing")
+            new_copy = existing.with_name("oferta (2).xlsx")
+            self.assertEqual(new_copy.read_bytes(), b"new")
+            self.assertIn(str(new_copy), note)
+
+    def test_excel_copy_removes_reservation_after_write_failure(self) -> None:
+        from app_paths import excel_copy_path
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.view.settings["excel_export_directory"] = directory
+            def fail_write(_path):
+                raise OSError("zapis nie powiódł się")
+            with patch("dashboard_quote.messagebox.showwarning") as warning:
+                note = self.view._save_excel_copy(fail_write, "oferta.pdf", self.view)
+            self.assertEqual(note, "")
+            self.assertFalse(excel_copy_path(Path(directory), "oferta.pdf").exists())
+            self.assertIn("zapis nie powiódł się", warning.call_args.args[1])
+
+    def test_combobox_popup_uses_text_color_for_unselected_rows(self) -> None:
+        combo = self.view.customer_combo
+        popup = combo.tk.call("ttk::combobox::PopdownWindow", str(combo))
+        popup_listbox = f"{popup}.f.l"
+        previous_settings = dict(self.app._theme_settings)
+        previous_mode = self.app._dark_mode
+        try:
+            self.app.set_theme({
+                **self.view.settings,
+                "ui_dark_surface": "#101010",
+                "ui_dark_text": "#EEEEEE",
+                "ui_dark_selection": "#EEEEEE",
+            }, True, animate=False)
+            self.assertEqual(combo.tk.call(popup_listbox, "cget", "-foreground"), "#EEEEEE")
+            self.assertEqual(combo.tk.call(popup_listbox, "cget", "-selectforeground"), "#172B4D")
+        finally:
+            self.app.set_theme(previous_settings, previous_mode, animate=False)
+
+    def test_failed_backup_blocks_deleting_customer_and_estimate(self) -> None:
+        for tree, action, storage_method in (
+            (self.view.customers_tree, self.view.delete_customer, "delete_customer"),
+            (self.view.history_tree, self.view.delete_selected_estimate, "delete_estimate"),
+        ):
+            with self.subTest(action=storage_method):
+                tree.insert("", "end", iid="987", values=("Test",))
+                tree.selection_set("987")
+                with (
+                    patch("dashboard_quote.messagebox.askyesno", return_value=True),
+                    patch("dashboard_quote.messagebox.showerror") as error,
+                    patch.object(self.storage, "create_backup", side_effect=OSError("brak miejsca")),
+                    patch.object(self.storage, storage_method) as delete,
+                ):
+                    action()
+                delete.assert_not_called()
+                self.assertIn("brak miejsca", error.call_args.args[1])
+                self.assertIn("anulowano", error.call_args.args[1])
+                tree.delete("987")
+
     def test_navigation_arrows_home_and_refresh_buttons(self) -> None:
         self.view._show_page("quote")
         self.view._show_page("history")
@@ -91,6 +156,20 @@ class AppUiTests(SharedAppTestCase):
         )
         self.assertIsNotNone(menu.logo_image)
         self.assertEqual(menu.start_button.cget("text"), "Start  →")
+        self.app.update()
+        labels = [widget for widget in walk(menu) if isinstance(widget, tk.Label)]
+        alpha_label = next(widget for widget in labels if widget.cget("text") == "ALPHA RELEASE")
+        warning = next(widget for widget in labels if "testów praktycznych" in widget.cget("text"))
+        self.assertTrue(alpha_label.winfo_ismapped())
+        self.assertTrue(warning.winfo_ismapped())
+        self.assertIn("błędy", warning.cget("text"))
+        self.assertIn("feedback", warning.cget("text"))
+        for widget in (alpha_label, warning, menu.start_button, menu.wz_folder_button):
+            self.assertGreaterEqual(widget.winfo_rooty(), menu.winfo_rooty())
+            self.assertLessEqual(
+                widget.winfo_rooty() + widget.winfo_height(),
+                menu.winfo_rooty() + menu.winfo_height(),
+            )
 
         menu.start_button.invoke()
         self.app.update()
@@ -189,12 +268,12 @@ class AppUiTests(SharedAppTestCase):
         )
         dialog.destroy()
 
-    def test_feedback_is_saved_and_opens_a_mail_draft(self) -> None:
+    def test_feedback_is_saved_without_opening_mail_or_folder(self) -> None:
         from openpyxl import load_workbook
 
         with tempfile.TemporaryDirectory() as temporary_directory:
             workbook_path = Path(temporary_directory) / "FEEDBACK.xlsx"
-            dialog = FeedbackDialog(self.app, workbook_path)
+            dialog = FeedbackDialog(self.app, workbook_path, panel="Ustawienia")
             dialog.author_var.set("Jan Kowalski")
             dialog.email_var.set("jan@example.com")
             dialog.category_var.set("Propozycja")
@@ -202,16 +281,13 @@ class AppUiTests(SharedAppTestCase):
 
             with (
                 patch("feedback.webbrowser.open", return_value=True) as open_mail,
+                patch("feedback.os.startfile") as open_folder,
                 patch("feedback.messagebox.showinfo"),
             ):
-                dialog.submit()
+                dialog.send_button.invoke()
 
-            mailto = open_mail.call_args.args[0]
-            self.assertTrue(mailto.startswith("mailto:k.nowosinski@izotechnika-cnc.pl?"))
-            body = parse_qs(urlsplit(mailto).query)["body"][0]
-            self.assertIn("Autor: Jan Kowalski", body)
-            self.assertIn("E-mail kontaktowy: jan@example.com", body)
-            self.assertIn("Dodajmy skrót do eksportu PDF.", body)
+            open_mail.assert_not_called()
+            open_folder.assert_not_called()
             sheet = load_workbook(workbook_path)["Feedback"]
             row = [cell.value for cell in sheet[2]]
             self.assertEqual(row[:5], [
@@ -222,6 +298,7 @@ class AppUiTests(SharedAppTestCase):
                 "Dodajmy skrót do eksportu PDF.",
             ])
             self.assertIsNotNone(datetime.fromisoformat(row[5]).tzinfo)
+            self.assertEqual(sheet["H2"].value, "Ustawienia")
 
             with closing(sqlite3.connect(self.storage.database_path)) as connection:
                 feedback_table = connection.execute(
@@ -229,11 +306,175 @@ class AppUiTests(SharedAppTestCase):
                 ).fetchone()
             self.assertIsNone(feedback_table)
 
+    def test_feedback_send_button_stays_visible_when_window_is_small(self) -> None:
+        dialog = FeedbackDialog(self.app)
+        self.addCleanup(dialog.dialog.destroy)
+        dialog.dialog.geometry("560x480")
+        self.app.update()
+        button = dialog.send_button
+        self.assertEqual(button.cget("text"), "Zapisz")
+        self.assertTrue(button.winfo_ismapped())
+        self.assertGreater(button.winfo_height(), 1)
+        self.assertLessEqual(
+            button.winfo_rooty() + button.winfo_height(),
+            dialog.dialog.winfo_rooty() + dialog.dialog.winfo_height(),
+        )
+        self.assertLess(dialog.form_canvas.yview()[1], 1)
+        dialog.form_canvas.yview_moveto(1)
+        self.app.update()
+        self.assertEqual(dialog.form_canvas.yview()[1], 1)
+        self.assertLess(
+            dialog.message_text.winfo_rooty(),
+            dialog.form_canvas.winfo_rooty() + dialog.form_canvas.winfo_height(),
+        )
+        self.assertTrue(dialog.send_button.winfo_ismapped())
+
     def test_feedback_button_is_available_from_menu_and_dashboard(self) -> None:
         self.assertTrue(hasattr(self.view, "feedback_button"))
         menu = MainMenuView(self.app, self.storage, self.user_id, self.username)
         self.addCleanup(menu.destroy)
         self.assertTrue(hasattr(menu, "feedback_button"))
+
+    def test_feedback_buttons_report_the_active_panel(self) -> None:
+        menu = MainMenuView(self.app, self.storage, self.user_id, self.username)
+        self.addCleanup(menu.destroy)
+        with patch.object(self.app, "open_feedback") as open_feedback:
+            menu.feedback_button.invoke()
+            open_feedback.assert_called_with("Menu główne")
+            for page, panel in (("quote", "Menu wyceny"), ("history", "Historia wycen"),
+                                ("customers", "Kartoteka klientów")):
+                self.view._show_page(page)
+                self.view.feedback_button.invoke()
+                open_feedback.assert_called_with(panel)
+
+    def test_settings_feedback_reports_settings_panel(self) -> None:
+        with patch.object(self.app, "open_feedback") as open_feedback:
+            settings = WindowSettingsDialog(self.app, self.storage, self.user_id)
+            button = next(widget for widget in walk(settings.dialog)
+                          if isinstance(widget, ttk.Button) and widget.cget("text") == "Zgłoś feedback")
+            button.invoke()
+            open_feedback.assert_called_with("Ustawienia ekranu i okna")
+            settings.dialog.destroy()
+
+            self.view.open_settings()
+            dialog = next(child for child in self.view.winfo_children() if isinstance(child, tk.Toplevel))
+            button = next(widget for widget in walk(dialog)
+                          if isinstance(widget, ttk.Button) and widget.cget("text") == "Zgłoś feedback")
+            button.invoke()
+            open_feedback.assert_called_with("Ustawienia")
+            dialog.destroy()
+
+    def test_feedback_table_button_creates_and_opens_workbook(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "FEEDBACK.xlsx"
+            menu = MainMenuView(self.app, self.storage, self.user_id, self.username)
+            self.addCleanup(menu.destroy)
+            with (
+                patch("main_menu.feedback_workbook_path", return_value=path),
+                patch("main_menu.os.startfile") as open_file,
+            ):
+                menu.feedback_table_button.invoke()
+            self.assertTrue(path.is_file())
+            open_file.assert_called_once_with(str(path))
+
+    def test_send_feedback_button_prepares_draft_for_entire_workbook(self) -> None:
+        from feedback_store import FeedbackWorkbook
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "FEEDBACK.xlsx"
+            workbook = FeedbackWorkbook(path)
+            workbook.append("Jan", "", "Błąd", "Pierwsze zgłoszenie")
+            workbook.append("Anna", "", "Propozycja", "Drugie zgłoszenie")
+            before = path.read_bytes()
+            menu = MainMenuView(self.app, self.storage, self.user_id, self.username)
+            self.addCleanup(menu.destroy)
+            with (
+                patch("main_menu.feedback_workbook_path", return_value=path),
+                patch("feedback.webbrowser.open", return_value=True) as open_mail,
+                patch("feedback.os.startfile") as open_folder,
+                patch("feedback.messagebox.showinfo") as info,
+            ):
+                menu.feedback_send_button.invoke()
+            mailto = open_mail.call_args.args[0]
+            self.assertTrue(mailto.startswith("mailto:k.nowosinski@izotechnika-cnc.pl?"))
+            self.assertNotIn("+", urlsplit(mailto).query)
+            self.assertIn("zbiorczą bazę", parse_qs(urlsplit(mailto).query)["body"][0])
+            open_folder.assert_called_once_with(str(path.parent))
+            self.assertIn(str(path), info.call_args.args[1])
+            self.assertIn("ręcznie", info.call_args.args[1])
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_send_feedback_reports_missing_file_and_mail_failure(self) -> None:
+        from feedback import send_feedback_workbook
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "FEEDBACK.xlsx"
+            with (
+                patch("feedback.webbrowser.open", return_value=False) as open_mail,
+                patch("feedback.os.startfile") as open_folder,
+                patch("feedback.messagebox.showwarning") as warning,
+            ):
+                send_feedback_workbook(self.app, path)
+                open_mail.assert_not_called()
+                open_folder.assert_not_called()
+                self.assertIn(str(path), warning.call_args.args[1])
+
+                path.touch()
+                send_feedback_workbook(self.app, path)
+                open_mail.assert_called_once()
+                open_folder.assert_called_once_with(str(path.parent))
+                self.assertIn("k.nowosinski@izotechnika-cnc.pl", warning.call_args.args[1])
+                self.assertIn(str(path), warning.call_args.args[1])
+
+            with (
+                patch("feedback.webbrowser.open", side_effect=OSError("Brak programu")),
+                patch("feedback.os.startfile", side_effect=OSError("Brak folderu")),
+                patch("feedback.messagebox.showwarning") as warning,
+            ):
+                send_feedback_workbook(self.app, path)
+                self.assertEqual(warning.call_count, 2)
+                self.assertIn("Brak folderu", warning.call_args_list[0].args[1])
+                self.assertIn("Brak programu", warning.call_args_list[1].args[1])
+                self.assertIn(str(path), warning.call_args_list[1].args[1])
+
+    def test_return_to_menu_confirms_and_saves_wz_draft(self) -> None:
+        with (
+            patch("blachcalc.messagebox.askyesno", return_value=False),
+            patch.object(self.view, "save_delivery_note_draft") as save,
+            patch.object(self.app, "show_main_menu") as show_menu,
+        ):
+            self.view.main_menu_button.invoke()
+            save.assert_not_called()
+            show_menu.assert_not_called()
+        with (
+            patch("blachcalc.messagebox.askyesno", return_value=True),
+            patch.object(self.view, "save_delivery_note_draft", return_value=False) as save,
+            patch.object(self.app, "show_main_menu") as show_menu,
+        ):
+            self.view.main_menu_button.invoke()
+            save.assert_called_once()
+            show_menu.assert_not_called()
+        with (
+            patch("blachcalc.messagebox.askyesno", return_value=True),
+            patch.object(self.view, "save_delivery_note_draft", return_value=True),
+            patch.object(self.app, "show_main_menu") as show_menu,
+        ):
+            self.view.main_menu_button.invoke()
+            show_menu.assert_called_once_with(self.user_id, self.username)
+
+    def test_return_to_menu_and_restart_cleans_old_global_bindings(self) -> None:
+        old_bindings = list(self.view._global_bindings)
+        with patch("blachcalc.messagebox.askyesno", return_value=True):
+            self.view.main_menu_button.invoke()
+        menu = next(child for child in self.app.winfo_children() if isinstance(child, MainMenuView))
+        for sequence, funcid in old_bindings:
+            self.assertNotIn(funcid, self.app.bind_all(sequence))
+            self.assertNotIn(funcid, self.app._tclCommands)
+        menu.start_button.invoke()
+        self.view = next(child for child in self.app.winfo_children() if isinstance(child, DashboardView))
+        self.__class__.view = self.view
+        self.assertEqual(self.view.current_page, "quote")
+        self.assertTrue(self.view._global_bindings)
 
     def test_main_menu_tracks_theme_and_custom_accent_changes(self) -> None:
         light_settings = self.storage.get_settings(self.user_id)
@@ -1150,6 +1391,135 @@ class AppUiTests(SharedAppTestCase):
         self.assertEqual(self.view.wz_row_height_label_var.get(), "8 mm")
         self.view._save_wz_row_height()
         self.assertEqual(self.view.storage.get_settings(self.view.user_id)["wz_row_height_mm"], "8")
+
+    def test_area_quote_is_saved_and_restored_for_editing(self) -> None:
+        self.view.calculation_mode_var.set("per_piece")
+        self.view.item_vars["material_basis"].set("m2")
+        self.view._update_calculation_form()
+        self.assertEqual(str(self.view.material_price_entry.cget("state")), "normal")
+        self.view.item_vars["element_name"].set("Detal")
+        self.view.item_vars["quantity"].set("2")
+        self.view.item_vars["used_area_m2"].set("0,25")
+        self.view.item_vars["price_per_m2"].set("100")
+        self.view.add_item()
+        self.assertEqual(self.view.draft_items[0]["line_net"], "50.00")
+        self.view.customer_var.set("Klient")
+        self.view.order_number_var.set("M2-1")
+        self.view.save_estimate()
+        estimate = self.storage.get_estimate(self.user_id, self.view.editing_estimate_id)
+        item = estimate["items"][0]
+        self.assertEqual((item["material_basis"], item["used_area_m2"], item["price_per_m2"]), ("m2", "0.25", "100"))
+        self.assertEqual(item["used_weight_kg"], "0")
+        self.view._show_page("quote")
+        self.view.draft_tree.selection_set("0")
+        self.view.edit_draft_item()
+        self.assertEqual(self.view.item_vars["used_area_m2"].get(), "0.25")
+        self.assertEqual(self.view.item_vars["price_per_m2"].get(), "100")
+        from quote_domain import recalculate_estimate_for_settings
+        recalculated = recalculate_estimate_for_settings(
+            estimate, {**self.view.settings, "price_per_kg": "999"},
+        )
+        self.assertEqual(recalculated["items"][0]["price_per_m2"], "100")
+        self.assertEqual(recalculated["items"][0]["line_net"], "50.00")
+
+    def test_area_batch_uses_total_area_once_and_rejects_zero_area(self) -> None:
+        self.addCleanup(lambda: self.view.calculation_mode_var.set("per_piece"))
+        self.view.item_vars["material_basis"].set("m2")
+        self.view.calculation_mode_var.set("whole_order")
+        self.view._update_calculation_form()
+        self.view.item_vars["element_name"].set("Detal")
+        self.view.item_vars["quantity"].set("4")
+        self.view.item_vars["price_per_m2"].set("100")
+        self.view.item_vars["used_area_m2"].set("0")
+        with self.assertRaisesRegex(ValueError, "Powierzchnia"):
+            self.view._build_item_from_form()
+        self.view.item_vars["used_area_m2"].set("0.5")
+        item = self.view._build_item_from_form()
+        self.assertEqual(item["line_net"], "50.00")
+
+    def test_mixed_full_batch_uses_separate_totals_and_is_atomic_on_cancel(self) -> None:
+        self.addCleanup(lambda: self.view.calculation_mode_var.set("per_piece"))
+        self.view.calculation_mode_var.set("full_batch")
+        self.view._update_calculation_form()
+        self.view.item_vars["element_name"].set("Kg")
+        self.view.add_item()
+        self.view.item_vars["material_basis"].set("m2")
+        self.view._update_calculation_form()
+        self.view.item_vars["element_name"].set("Pole")
+        self.view.item_vars["price_per_m2"].set("100")
+        self.view.add_item()
+        before = [dict(item) for item in self.view.draft_items]
+        with patch.object(self.view, "_ask_full_batch_totals", side_effect=[(Decimal("6"), 60), None]):
+            self.assertFalse(self.view._resolve_full_batch_weights())
+        self.assertEqual(self.view.draft_items, before)
+        with patch.object(self.view, "_ask_full_batch_totals", side_effect=[(Decimal("6"), 60), (Decimal("0.001"), 120)]):
+            self.assertTrue(self.view._resolve_full_batch_weights())
+        self.assertEqual(Decimal(self.view.draft_items[0]["used_weight_kg"]), Decimal("6"))
+        self.assertEqual(Decimal(self.view.draft_items[1]["used_area_m2"]), Decimal("0.001"))
+        self.assertEqual([item["duration_seconds"] for item in self.view.draft_items], [60, 120])
+
+    def test_full_batch_enter_replaces_zero_and_moves_between_time_fields(self) -> None:
+        observed = []
+        errors = []
+        timeouts = []
+
+        def drive_dialog() -> None:
+            dialog = next(child for child in self.view.winfo_children() if isinstance(child, tk.Toplevel))
+            timeouts.append(self.app.after(30000, lambda: dialog.destroy() if dialog.winfo_exists() else None))
+            try:
+                entries = [child for child in walk(dialog) if isinstance(child, ttk.Entry)]
+                entries[0].focus_force()
+                self.app.update()
+                entries[0].insert(0, "4")
+                entries[0].event_generate("<Return>")
+                self.app.update()
+                observed.append(entries[1].selection_present())
+                entries[1].event_generate("<KeyPress-2>")
+                entries[1].event_generate("<Return>")
+                self.app.update()
+                observed.append(entries[2].selection_present())
+                entries[2].event_generate("<KeyPress-3>")
+                entries[2].event_generate("<Return>")
+                self.app.update()
+                observed.append(entries[3].selection_present())
+                observed.extend(entry.get() for entry in entries[1:])
+                entries[3].event_generate("<Return>")
+            except Exception as error:
+                errors.append(error)
+                dialog.destroy()
+
+        self.app.after(20, drive_dialog)
+        result = self.view._ask_full_batch_totals(
+            [{"quantity": 1, "calculation_mode": "full_batch", "used_weight_kg": "0"}],
+            Decimal("0"), 0,
+        )
+        for timeout in timeouts:
+            self.app.after_cancel(timeout)
+        self.assertEqual(errors, [])
+        self.assertEqual(observed, [True, True, True, "2", "3", "0"])
+        self.assertEqual(result, (Decimal("4"), 7380))
+
+    def test_feedback_button_in_modal_restores_grab(self) -> None:
+        window = tk.Toplevel(self.view)
+        window.title("Testowe okno")
+        window.grab_set()
+        self.app.update()
+        self.assertTrue(window._feedback_button.winfo_ismapped())
+        window._feedback_button.event_generate("<Enter>")
+        self.app.update()
+        time.sleep(0.55)
+        self.app.update()
+        tooltip = next(child for child in window._feedback_button.winfo_children() if isinstance(child, tk.Toplevel))
+        self.assertEqual(tooltip.winfo_children()[0].cget("text"), "Zgłoś problem")
+        window._feedback_button.event_generate("<Leave>")
+        window._feedback_button.invoke()
+        self.app.update()
+        feedback = next(child for child in window.winfo_children() if isinstance(child, tk.Toplevel))
+        self.assertIs(self.app.grab_current(), feedback)
+        feedback.destroy()
+        self.app.update()
+        self.assertIs(self.app.grab_current(), window)
+        window.destroy()
 
     def test_item_preview_shows_photo_and_all_entered_parameters(self) -> None:
         from io import BytesIO

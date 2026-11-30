@@ -21,6 +21,7 @@ from calculator import (
     parse_decimal,
 )
 from dashboard_shared import THEME_PALETTE_SETTINGS
+from manual_quote import prepare_manual_quote
 from app_paths import (
     excel_export_directory,
     offer_export_directory,
@@ -407,6 +408,7 @@ class Storage:
                     notes TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'Obliczona',
                     pricing_mode TEXT NOT NULL DEFAULT 'itemized',
+                    manual_data TEXT NOT NULL DEFAULT '',
                     net_total TEXT NOT NULL,
                     vat_amount TEXT NOT NULL,
                     gross_total TEXT NOT NULL,
@@ -434,6 +436,9 @@ class Storage:
                     quantity INTEGER NOT NULL DEFAULT 1,
                     price_per_kg TEXT NOT NULL,
                     used_weight_kg TEXT NOT NULL,
+                    material_basis TEXT NOT NULL DEFAULT 'kg',
+                    price_per_m2 TEXT NOT NULL DEFAULT '0',
+                    used_area_m2 TEXT NOT NULL DEFAULT '0',
                     duration_seconds INTEGER NOT NULL,
                     burning_rate_per_hour TEXT NOT NULL,
                     vat_percent TEXT NOT NULL,
@@ -485,6 +490,7 @@ class Storage:
                     "customer_city": "TEXT NOT NULL DEFAULT ''",
                     "customer_country": "TEXT NOT NULL DEFAULT ''",
                     "pricing_mode": "TEXT NOT NULL DEFAULT 'itemized'",
+                    "manual_data": "TEXT NOT NULL DEFAULT ''",
                     "currency": "TEXT NOT NULL DEFAULT 'PLN'",
                 },
             )
@@ -495,6 +501,9 @@ class Storage:
                     "dimensions": "TEXT NOT NULL DEFAULT ''",
                     "hole_diameters": "TEXT NOT NULL DEFAULT ''",
                     "calculation_mode": "TEXT NOT NULL DEFAULT 'per_piece'",
+                    "material_basis": "TEXT NOT NULL DEFAULT 'kg'",
+                    "price_per_m2": "TEXT NOT NULL DEFAULT '0'",
+                    "used_area_m2": "TEXT NOT NULL DEFAULT '0'",
                     "operation": "TEXT NOT NULL DEFAULT 'cutting'",
                     "bending_count": "INTEGER NOT NULL DEFAULT 0",
                     "bending_cost": "TEXT NOT NULL DEFAULT '0.00'",
@@ -946,6 +955,9 @@ class Storage:
         calculation_mode = item.get("calculation_mode", "per_piece")
         if calculation_mode not in CALCULATION_MODES:
             raise ValueError("Wybierz prawidłowy sposób kalkulacji pozycji.")
+        material_basis = item.get("material_basis", "kg")
+        if material_basis not in {"kg", "m2"}:
+            raise ValueError("Wybierz prawidłową jednostkę materiału.")
         if item.get("operation", DEFAULT_OPERATION) not in OPERATIONS:
             raise ValueError("Wybierz prawidłową operację dla pozycji.")
         try:
@@ -966,8 +978,14 @@ class Storage:
         try:
             quantity = int(item["quantity"])
             duration_seconds = int(item["duration_seconds"])
-            price_per_kg = parse_decimal(str(item["price_per_kg"]), "Cena materiału za kg")
-            weight = parse_decimal(str(item["used_weight_kg"]), "Masa materiału")
+            price = parse_decimal(
+                str(item["price_per_m2"] if material_basis == "m2" else item["price_per_kg"]),
+                "Cena materiału",
+            )
+            amount = parse_decimal(
+                str(item["used_area_m2"] if material_basis == "m2" else item["used_weight_kg"]),
+                "Powierzchnia materiału" if material_basis == "m2" else "Masa materiału",
+            )
             rate = parse_decimal(str(item["burning_rate_per_hour"]), "Stawka palenia")
             vat = parse_decimal(str(item["vat_percent"]), "VAT")
             bending_unit_price = parse_decimal(
@@ -982,7 +1000,7 @@ class Storage:
             raise ValueError("Czas palenia musi mieścić się w zakresie od 0 do 10 lat.")
 
         try:
-            expected = calculate_quote(price_per_kg, weight, duration_seconds, rate, vat)
+            expected = calculate_quote(price, amount, duration_seconds, rate, vat)
             expected_values = calculate_item_amounts(
                 expected,
                 bending_count,
@@ -1018,6 +1036,10 @@ class Storage:
         items: list[dict[str, Any]],
         estimate_id: int | None = None,
     ) -> int:
+        manual_data = header.get("manual_data", "")
+        manual_totals = None
+        if manual_data:
+            _, items, manual_totals = prepare_manual_quote(manual_data)
         if not items:
             raise ValueError("Dodaj co najmniej jedną pozycję do wyceny.")
         pricing_mode = header.get("pricing_mode", "itemized")
@@ -1030,12 +1052,16 @@ class Storage:
             raise ValueError("Nazwa zleceniodawcy jest wymagana.")
         if not header.get("order_number", "").strip():
             raise ValueError("Numer zamówienia jest wymagany.")
-        for item in items:
-            self._validate_estimate_item(item)
+        if not manual_data:
+            for item in items:
+                self._validate_estimate_item(item)
         try:
-            net_total = sum((Decimal(str(item["line_net"])) for item in items), Decimal("0"))
-            vat_amount = sum((Decimal(str(item["line_vat"])) for item in items), Decimal("0"))
-            gross_total = net_total + vat_amount
+            if manual_totals is None:
+                net_total = sum((Decimal(str(item["line_net"])) for item in items), Decimal("0"))
+                vat_amount = sum((Decimal(str(item["line_vat"])) for item in items), Decimal("0"))
+                gross_total = net_total + vat_amount
+            else:
+                net_total, vat_amount, gross_total = manual_totals
         except DecimalException as error:
             raise ValueError("Łączna wartość wyceny przekracza zakres bezpiecznych obliczeń.") from error
         if max(net_total, vat_amount, gross_total) > MAX_CALCULATION_TOTAL:
@@ -1084,9 +1110,9 @@ class Storage:
                         customer_tax_id, customer_address, customer_address_legacy,
                         customer_street, customer_building_number, customer_unit_number,
                         customer_postal_code, customer_city, customer_country,
-                        order_number, notes, status, pricing_mode, currency, net_total,
+                        order_number, notes, status, pricing_mode, currency, manual_data, net_total,
                         vat_amount, gross_total, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Obliczona', ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Obliczona', ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         user_id,
@@ -1109,6 +1135,7 @@ class Storage:
                         header.get("notes", "").strip(),
                         pricing_mode,
                         currency,
+                        manual_data,
                         str(net_total),
                         str(vat_amount),
                         str(gross_total),
@@ -1126,7 +1153,7 @@ class Storage:
                         customer_address_legacy = ?, customer_street = ?,
                         customer_building_number = ?, customer_unit_number = ?,
                         customer_postal_code = ?, customer_city = ?, customer_country = ?,
-                        order_number = ?, notes = ?, pricing_mode = ?, currency = ?, net_total = ?,
+                        order_number = ?, notes = ?, pricing_mode = ?, currency = ?, manual_data = ?, net_total = ?,
                         vat_amount = ?, gross_total = ?, updated_at = ?
                     WHERE id = ? AND user_id = ?
                     """,
@@ -1150,6 +1177,7 @@ class Storage:
                         header.get("notes", "").strip(),
                         pricing_mode,
                         currency,
+                        manual_data,
                         str(net_total),
                         str(vat_amount),
                         str(gross_total),
@@ -1173,8 +1201,9 @@ class Storage:
                         bending_count, bending_cost, bending_unit_price, price_per_kg, used_weight_kg, duration_seconds,
                         burning_rate_per_hour, vat_percent, material_cost,
                         burning_cost, unit_net, unit_vat, unit_gross, line_net,
-                        line_vat, line_gross, preview_image, preview_image_name
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        line_vat, line_gross, preview_image, preview_image_name,
+                        material_basis, price_per_m2, used_area_m2
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         estimate_id,
@@ -1205,6 +1234,9 @@ class Storage:
                         item["line_gross"],
                         bytes(item["preview_image"]) if item.get("preview_image") is not None else None,
                         item.get("preview_image_name", ""),
+                        item.get("material_basis", "kg"),
+                        item.get("price_per_m2", "0"),
+                        item.get("used_area_m2", "0"),
                     ),
                 )
             return estimate_id
@@ -1249,8 +1281,15 @@ class Storage:
                 (estimate_id, user_id),
             )
 
+    def _is_active_database(self, path: Path) -> bool:
+        return path.resolve() == self.database_path.resolve() or (
+            path.exists() and path.samefile(self.database_path)
+        )
+
     def backup(self, destination: str | Path) -> None:
         target = Path(destination)
+        if self._is_active_database(target):
+            raise ValueError("Kopia nie może być zapisana w pliku aktywnej bazy danych.")
         target.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as source, closing(sqlite3.connect(target)) as backup:
             source.backup(backup)
@@ -1290,6 +1329,8 @@ class Storage:
 
     def restore_backup(self, source: str | Path) -> None:
         source_path = Path(source)
+        if self._is_active_database(source_path):
+            raise ValueError("Nie można przywrócić kopii z pliku aktywnej bazy danych.")
         try:
             with closing(sqlite3.connect(f"file:{source_path.as_posix()}?mode=ro", uri=True)) as check:
                 if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":

@@ -285,6 +285,34 @@ if __name__ == "__main__":
 
 
 class EnsureExportDirectoriesTests(unittest.TestCase):
+    def test_startup_settings_migrate_legacy_files_without_overwriting(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(app_paths.Path, "home", return_value=Path(directory)):
+                root = app_paths.export_root_directory()
+                legacy = root.parent / app_paths.LEGACY_EXPORT_ROOT_NAME
+                legacy.mkdir(parents=True)
+                (legacy / "oferta.pdf").write_bytes(b"old")
+                (legacy / "26.10").mkdir()
+                (legacy / "26.10" / "a.pdf").write_bytes(b"dated")
+                app_paths.offer_export_directory().mkdir(parents=True)
+                (app_paths.offer_export_directory() / "oferta.pdf").write_bytes(b"new")
+                settings = {
+                    "offer_export_directory": str(app_paths.offer_export_directory()),
+                    "wz_export_directory": str(app_paths.wz_export_directory()),
+                    "excel_export_directory": str(app_paths.excel_export_directory()),
+                    "print_jobs_directory": str(root / "PRINT"),
+                }
+                app_paths.ensure_export_directories(settings)
+                app_paths.ensure_export_directories(settings)
+                self.assertEqual((app_paths.offer_export_directory() / "oferta.pdf").read_bytes(), b"new")
+                self.assertEqual((app_paths.offer_export_directory() / "oferta (import 1).pdf").read_bytes(), b"old")
+                self.assertFalse((app_paths.offer_export_directory() / "oferta (import 2).pdf").exists())
+                self.assertEqual((app_paths.offer_export_directory() / "26.10" / "a.pdf").read_bytes(), b"dated")
+                self.assertTrue((legacy / "oferta.pdf").exists())
+                (app_paths.offer_export_directory() / "oferta (import 1).pdf").unlink()
+                app_paths.ensure_export_directories(settings)
+                self.assertFalse((app_paths.offer_export_directory() / "oferta (import 1).pdf").exists())
+
     def test_fresh_computer_gets_all_three_folders(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(app_paths.Path, "home", return_value=Path(directory)):
